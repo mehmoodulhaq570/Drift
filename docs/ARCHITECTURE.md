@@ -164,9 +164,10 @@ drift-browser/
    │  │  └─ processes.rs        Process infos for memory measurement
    │  └─ fake.rs                FakeEngine for tests (cfg(test) / feature)
    ├─ performance/
-   │  ├─ memory_monitor.rs      System + process-group memory sampling
-   │  ├─ pressure.rs            PressureLevel computation
-   │  └─ policy.rs              Pure policy: state snapshot → actions
+   │  ├─ memory_monitor.rs      System memory sampling (load, commit, low-memory signal)
+   │  ├─ pressure.rs            Normal / Elevated / High with hysteresis
+   │  ├─ policy.rs              Pure policy: preferences + pressure + tab facts → TabAction
+   │  └─ resource_manager.rs    One tick: classify pressure, plan actions
    ├─ services/
    │  ├─ history.rs  bookmarks.rs  downloads.rs  search.rs
    │  ├─ permissions.rs  privacy.rs  settings.rs
@@ -174,7 +175,7 @@ drift-browser/
    ├─ storage/
    │  ├─ db.rs                  SQLite connection + migrations
    │  ├─ migrations/            0001_init.sql, …
-   │  └─ config.rs              settings.toml load/save
+   │  └─ settings.rs            settings.toml load/save (resource preferences, ADR 0005)
    ├─ platform/
    │  ├─ window.rs              Top-level window, WM_NCCALCSIZE custom frame
    │  ├─ dpi.rs  paths.rs  dwm.rs (Mica, dark mode)
@@ -500,16 +501,24 @@ Budget scales with installed RAM (e.g. 25 % of physical as a soft group budget).
 
 ### 9.3 Policy engine (pure)
 
+Implemented in `src/performance/` (ADR 0005):
+
 ```rust
-pub fn evaluate(snapshot: &ResourceSnapshot, tabs: &[TabView], cfg: &PolicyConfig) -> Vec<Command>;
+// policy.rs — strongest allowed action for one tab, and the per-tick plan (discard budget, LRU first)
+pub fn decide(prefs: &ResourcePreferences, timings: &ModeTimings, pressure: MemoryPressure, tab: &TabResourceInfo) -> TabAction;
+pub fn plan(prefs: &ResourcePreferences, timings: &ModeTimings, pressure: MemoryPressure, tabs: &[TabResourceInfo]) -> Vec<(TabId, TabAction)>;
+// pressure.rs — hysteresis + 2-sample confirmation;  resource_manager.rs — one tick = classify + plan
 ```
 
-The policy only **proposes** `SuspendTab` / `DiscardTab` commands; the dispatcher validates them against the lifecycle
-state machine. This keeps policy testable with synthetic snapshots.
+`TabAction` = `KeepAlive | ReduceMemory | Suspend | Discard`. The policy only **proposes**; the app validates
+against the tab lifecycle and executes through the `Engine` trait. Sampling runs on a 5 s `WM_TIMER` on the UI
+thread (reading system memory takes microseconds, and WebView2 process metrics must be read there anyway).
 
-### 9.4 User controls
+### 9.4 User controls — resource modes (ADR 0005)
 
-Settings → Performance: sleep timer, "never sleep these sites" list, memory saver mode (Off / Balanced / Max), show sleeping indicator.
+**Performance · Balanced (default) · Memory Saver**, stored in `settings.toml` under `[resource_preferences]`
+with `automatic_tab_suspension`, `protect_pinned_tabs`, `protect_audio_tabs`. Edited by hand until the
+`drift://settings` page (MVP 0.5); later additions: "never sleep these sites" list, sleeping indicator toggle.
 
 ---
 

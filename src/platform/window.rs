@@ -102,6 +102,12 @@ pub fn post(hwnd: HWND, msg: u32) {
     };
 }
 
+/// Starts a repeating `WM_TIMER` with the given id on the window's thread.
+pub fn start_timer(hwnd: HWND, id: usize, interval_ms: u32) {
+    // SAFETY: hwnd is a window owned by this thread; the timer dies with the window.
+    unsafe { SetTimer(Some(hwnd), id, interval_ms, None) };
+}
+
 pub fn error_dialog(owner: Option<HWND>, text: &str) {
     // SAFETY: strings outlive the modal call.
     unsafe {

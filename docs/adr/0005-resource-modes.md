@@ -1,0 +1,73 @@
+# ADR 0005 — Resource modes (Performance / Balanced / Memory Saver)
+
+- Status: Accepted
+- Date: 2026-11-02
+- Builds on: ADR 0004 (tiered tab memory policy), Spike B measurements
+
+## Context
+
+Users differ: some want every background tab running, others want the smallest footprint. ADR 0004 defined
+the tiers (ReduceMemory → Suspend → Discard) and pressure levels; this ADR adds a user preference that
+selects how quickly Drift moves through those tiers. The default must suit everyday browsing.
+
+## Decision
+
+Three modes, **Balanced is the default**, stored in `%LOCALAPPDATA%\Drift\settings.toml`
+(`[resource_preferences] mode = "balanced"`).
+
+The policy (`src/performance/policy.rs`) is pure: it maps *(preferences, pressure, tab facts)* to the strongest
+allowed action. The engine never decides; the app executes decisions through the `Engine` trait.
+
+### Timings (initial values, tuned in MVP 0.4)
+
+| | Performance | **Balanced** | Memory Saver |
+|---|---|---|---|
+| ReduceMemory (Low target) after | 10 min | **30 s** | 10 s |
+| Suspend after — Normal pressure | never | **10 min** (5 min on ≤ 8 GB) | 2 min |
+| Suspend after — Elevated / High | 5 min | **1 min** | 30 s |
+| Discard under High — tab idle at least | 30 min | **1 min** | 30 s |
+| Max discards per 5 s tick | 1 | **1** | 2 |
+
+### Protections (apply in every mode)
+
+- **Never touched:** the active tab, loading tabs, tabs capturing camera/mic/screen.
+- **Protected by preference (on by default):** pinned tabs, audible tabs.
+- **Capped at Suspend (never discarded):** tabs with unsaved input, tabs without restore data.
+- `automatic_tab_suspension = false` caps every tab at ReduceMemory (the free, invisible tier).
+
+### Pressure (objective, independent of mode)
+
+`src/performance/pressure.rs` — samples every 5 s; a level changes only after 2 agreeing samples;
+exit thresholds sit below entry thresholds (hysteresis); Windows' low-memory notification escalates immediately.
+
+| Level | Enter | Exit |
+|---|---|---|
+| Elevated | memory load ≥ 70 % | < 65 % |
+| High | load ≥ 85 %, or commit ≥ 90 % of limit, or Windows low-memory signal | load < 80 % and commit < 85 % |
+
+### Differences from the original proposal (and why)
+
+- **Extra first tier (ReduceMemory).** Spike B measured ~70 % less RAM per background tab with no undo cost.
+- **Discards are budgeted per tick, least-recently-used first.** Discarding loses page state; pressure is
+  re-measured before closing more tabs.
+- **Commit charge is monitored.** Suspension frees RAM but not commit (Spike B); only discard relieves commit pressure.
+- **Unsaved input caps at Suspend instead of blocking all action.** Suspension keeps page state intact.
+- **Thresholds 70/85 %** (ADR 0004) rather than 80/90 %; both are provisional until MVP 0.4 benchmarks.
+- **Binding stays `webview2-com`** (ADR 0002): `windows-webview` has no `TrySuspend`.
+
+## Status of implementation
+
+| Stage | State |
+|---|---|
+| 1 Preference model + settings persistence | Done (`models/resource.rs`, `storage/settings.rs`) |
+| 2 Policy engine | Done, unit-tested (`performance/policy.rs`) |
+| 3 Memory monitor | Done (`performance/memory_monitor.rs`, `pressure.rs`), sampling live every 5 s |
+| 4 Tab activity tracking | Input type defined (`TabResourceInfo`); real tracking needs the tab manager (MVP 0.2–0.3) |
+| 5–6 Suspension / discard execution | MVP 0.3 — decisions are logged, not executed, until multiple tabs exist |
+| 7 Settings UI | `drift://settings` (MVP 0.5); until then, edit `settings.toml` |
+| 8 Benchmarking | MVP 0.4 |
+
+## Consequences
+
+- Mode changes need no restart once the settings UI exists (the manager will take new preferences); today the file is read at startup.
+- All policy behaviour is covered by unit tests without Windows or WebView2.

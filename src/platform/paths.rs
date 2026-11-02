@@ -6,6 +6,7 @@ pub struct DriftPaths {
     /// WebView2 user data folder (cookies, cache, site storage).
     pub user_data: PathBuf,
     pub logs: PathBuf,
+    pub settings: PathBuf,
 }
 
 impl DriftPaths {
@@ -20,6 +21,7 @@ impl DriftPaths {
         Self {
             user_data: root.join("User Data"),
             logs: root.join("logs"),
+            settings: root.join("settings.toml"),
         }
     }
 
@@ -38,5 +40,6 @@ mod tests {
         let p = DriftPaths::under(PathBuf::from(r"C:\Data\Drift"));
         assert_eq!(p.user_data, PathBuf::from(r"C:\Data\Drift\User Data"));
         assert_eq!(p.logs, PathBuf::from(r"C:\Data\Drift\logs"));
+        assert_eq!(p.settings, PathBuf::from(r"C:\Data\Drift\settings.toml"));
     }
 }

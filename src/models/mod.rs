@@ -4,8 +4,10 @@ mod geometry;
 mod ids;
 mod keys;
 mod navigation;
+mod resource;
 
 pub use geometry::Rect;
 pub use ids::TabId;
 pub use keys::{KeyChord, KeyDisposition};
 pub use navigation::{LoadOutcome, NavError};
+pub use resource::{ResourceMode, ResourcePreferences};

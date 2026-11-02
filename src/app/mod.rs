@@ -4,7 +4,10 @@
 pub mod logging;
 mod message_loop;
 
-use std::{rc::Rc, time::Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use tracing::{debug, error, info, warn};
 use windows::Win32::{
@@ -28,7 +31,11 @@ use crate::{
         webview2::{self, WebView2Engine},
     },
     models::{LoadOutcome, Rect, TabId},
+    performance::{
+        memory_monitor::MemoryMonitor, policy::TabResourceInfo, resource_manager::ResourceManager,
+    },
     platform::{self, paths::DriftPaths},
+    storage::settings,
     ui::{
         address_bar::AddressBar,
         error_page::{self, ErrorPage},
@@ -74,6 +81,8 @@ pub struct App {
     address_bar: AddressBar,
     tab: Tab,
     search: SearchEngine,
+    resources: ResourceManager,
+    memory: MemoryMonitor,
     started: Instant,
     first_load_logged: bool,
 }
@@ -101,6 +110,8 @@ impl App {
     ) -> Result<Self, AppError> {
         let version = webview2::runtime_version().ok_or(AppError::RuntimeMissing)?;
         info!(%version, "WebView2 Runtime found");
+        let prefs = settings::load_or_create(&paths.settings).resource_preferences;
+        info!(mode = ?prefs.mode, ?prefs, "resource preferences loaded");
         let sink = EventSink::new(move || {
             platform::window::post(hwnd, message_loop::WM_APP_ENGINE_EVENTS);
         });
@@ -123,9 +134,62 @@ impl App {
                 expect_error_page: false,
             },
             search: SearchEngine::GOOGLE,
+            resources: ResourceManager::new(prefs),
+            memory: MemoryMonitor::new(),
             started,
             first_load_logged: false,
         })
+    }
+
+    /// One resource-management tick: sample memory, update pressure, plan tab actions.
+    pub fn on_resource_tick(&mut self) {
+        let memory = match self.memory.read() {
+            Ok(memory) => memory,
+            Err(e) => {
+                warn!(error = %e, "memory sample failed");
+                return;
+            }
+        };
+        let tabs = [self.tab_resource_info()];
+        let tick = self.resources.tick(&memory, &tabs);
+        if let Some(pressure) = tick.pressure_changed {
+            info!(
+                ?pressure,
+                mode = ?self.resources.preferences().mode,
+                load_percent = memory.load_percent,
+                commit_percent = memory.commit_percent(),
+                available_mb = memory.available_physical >> 20,
+                low_memory_signal = memory.low_memory_signal,
+                "memory pressure changed"
+            );
+        } else {
+            debug!(
+                pressure = ?self.resources.pressure(),
+                load_percent = memory.load_percent,
+                commit_percent = memory.commit_percent(),
+                "memory sample"
+            );
+        }
+        // Actions are only planned for now: executing them (hide → TrySuspend, close controller)
+        // needs multiple tabs, which arrive with the tab manager (MVP 0.2–0.3).
+        for (tab, action) in tick.actions {
+            info!(?tab, ?action, "resource policy decision");
+        }
+    }
+
+    /// Stage 4 input for the policy. With a single tab it is always the active one.
+    fn tab_resource_info(&self) -> TabResourceInfo {
+        TabResourceInfo {
+            id: self.tab.id,
+            is_active: true,
+            is_pinned: false,
+            is_audible: false,
+            is_capturing: false,
+            is_loading: self.tab.loading,
+            has_unsaved_input: false,
+            can_restore: !self.tab.url.is_empty(),
+            inactive_for: Duration::ZERO,
+        }
     }
 
     fn content_rect(&self) -> Rect {

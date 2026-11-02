@@ -8,7 +8,9 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2"
+toml = "1.1.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webview2-com = "0.39"
@@ -23,6 +25,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
     "Win32_System_Registry",

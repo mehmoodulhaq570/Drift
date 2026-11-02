@@ -56,6 +56,9 @@ Do not add a dependency without a clear reason; prefer small, well-maintained cr
 Measured per idle background tab (Spike B): ~165 MB hidden, ~50 MB Low, ~15 MB suspended, 0 discarded.
 Discard only under Protect pressure (ADR 0004).
 
+Resource modes (ADR 0005): Performance · **Balanced (default)** · Memory Saver, in `settings.toml`.
+The policy in `src/performance/policy.rs` is pure and must stay that way — it returns decisions, never calls the engine.
+
 Suspension is best-effort and does not guarantee memory reduction. Policies must be driven by measurements.
 
 ## Commands

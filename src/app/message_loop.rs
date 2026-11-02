@@ -15,6 +15,11 @@ use crate::platform::{self, ComApartment, paths::DriftPaths};
 /// Posted by the engine's event sink: "there are engine events to drain".
 pub const WM_APP_ENGINE_EVENTS: u32 = WM_APP + 1;
 
+/// Resource-management sampling tick. Reading system memory takes microseconds, so it runs on
+/// the UI thread, where WebView2 process metrics must be read anyway.
+const RESOURCE_TIMER_ID: usize = 1;
+const RESOURCE_TICK_MS: u32 = 5_000;
+
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
@@ -40,6 +45,7 @@ pub fn run(paths: DriftPaths, started: Instant, initial_url: String) -> Result<(
     with_app(App::layout);
     platform::window::show(hwnd);
     info!(ms = started.elapsed().as_millis(), "window shown");
+    platform::window::start_timer(hwnd, RESOURCE_TIMER_ID, RESOURCE_TICK_MS);
 
     let mut msg = MSG::default();
     // SAFETY: standard Win32 message loop on the thread that owns the window.
@@ -74,6 +80,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 // Re-entered while the app is mid-update: try again from the message loop.
                 platform::window::post(hwnd, WM_APP_ENGINE_EVENTS);
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == RESOURCE_TIMER_ID => {
+            with_app(App::on_resource_tick);
             LRESULT(0)
         }
         WM_SIZE => {

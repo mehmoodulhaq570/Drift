@@ -8,7 +8,9 @@ mod app;
 mod browser;
 mod engine;
 mod models;
+mod performance;
 mod platform;
+mod storage;
 mod ui;
 
 use std::{process::ExitCode, time::Instant};

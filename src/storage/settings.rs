@@ -1,0 +1,124 @@
+//! `%LOCALAPPDATA%\Drift\settings.toml`: user preferences, hand-editable until the settings page
+//! exists. Missing keys fall back to defaults; an unreadable file is kept as `.bad` and replaced.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+use crate::models::ResourcePreferences;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub resource_preferences: ResourcePreferences,
+}
+
+const HEADER: &str = "\
+# Drift settings. Edit while Drift is closed.
+#
+# [resource_preferences]
+# mode = \"performance\" | \"balanced\" (default) | \"memory_saver\"
+#   performance  - keep background tabs running longer; discard only as a last resort
+#   balanced     - adapt to system memory pressure
+#   memory_saver - put inactive tabs to sleep sooner
+
+";
+
+pub fn parse(text: &str) -> Result<Settings, toml::de::Error> {
+    toml::from_str(text)
+}
+
+/// Loads settings, creating the file with defaults on first run.
+pub fn load_or_create(path: &Path) -> Settings {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match parse(&text) {
+            Ok(settings) => settings,
+            Err(e) => {
+                warn!(error = %e, path = %path.display(), "settings file is invalid; using defaults");
+                let backup = backup_path(path);
+                if std::fs::rename(path, &backup).is_ok() {
+                    info!(backup = %backup.display(), "kept the invalid settings file");
+                }
+                create_default(path)
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => create_default(path),
+        Err(e) => {
+            warn!(error = %e, "couldn't read settings; using defaults");
+            Settings::default()
+        }
+    }
+}
+
+fn create_default(path: &Path) -> Settings {
+    let settings = Settings::default();
+    if let Err(e) = save(path, &settings) {
+        warn!(error = %e, "couldn't write default settings");
+    }
+    settings
+}
+
+/// Writes atomically: a crash mid-write never leaves a half-written file.
+pub fn save(path: &Path, settings: &Settings) -> io::Result<()> {
+    let body = toml::to_string_pretty(settings).map_err(io::Error::other)?;
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, format!("{HEADER}{body}"))?;
+    std::fs::rename(&tmp, path)
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("toml.bad")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ResourceMode;
+
+    #[test]
+    fn empty_file_means_defaults_with_balanced() {
+        let s = parse("").unwrap();
+        assert_eq!(s, Settings::default());
+        assert_eq!(s.resource_preferences.mode, ResourceMode::Balanced);
+    }
+
+    #[test]
+    fn reads_the_documented_format() {
+        let s = parse(
+            r#"
+            [resource_preferences]
+            mode = "memory_saver"
+            protect_pinned_tabs = false
+            "#,
+        )
+        .unwrap();
+        assert_eq!(s.resource_preferences.mode, ResourceMode::MemorySaver);
+        assert!(!s.resource_preferences.protect_pinned_tabs);
+        // Unspecified keys keep their defaults.
+        assert!(s.resource_preferences.automatic_tab_suspension);
+        assert!(s.resource_preferences.protect_audio_tabs);
+    }
+
+    #[test]
+    fn unknown_mode_is_an_error() {
+        assert!(parse("[resource_preferences]\nmode = \"turbo\"").is_err());
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = std::env::temp_dir().join(format!("drift-settings-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        let mut s = Settings::default();
+        s.resource_preferences.mode = ResourceMode::Performance;
+        save(&path, &s).unwrap();
+        assert_eq!(load_or_create(&path), s);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Drift settings."));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
