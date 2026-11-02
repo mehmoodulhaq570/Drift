@@ -1,0 +1,94 @@
+# Drift Browser
+
+Custom Windows 10/11 desktop browser written in Rust, using Microsoft WebView2 as the rendering engine.
+We build the browser itself (UI, tabs, navigation, storage, privacy, resource management); WebView2 renders pages.
+
+Full architecture and MVP acceptance criteria: [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) — read it before structural changes.
+
+**Philosophy — "Balanced+":** performance first, memory efficiency second, stability always.
+React to real memory pressure; never enforce a fixed RAM cap. Never claim savings we haven't measured.
+
+## Tech stack
+
+| Area | Choice |
+|---|---|
+| Language | Rust (stable, `x86_64-pc-windows-msvc`) |
+| Windowing / UI | Win32 via the `windows` crate; chrome drawn with Direct2D + DirectWrite |
+| Engine binding | `webview2-com` (default); `windows-webview` evaluated in a spike, adopt only if it covers what we need |
+| Storage | SQLite (`rusqlite`, bundled) for history/bookmarks/downloads; TOML for settings |
+| Serialization | `serde` |
+| Logging | `tracing` + `tracing-subscriber` |
+| Errors | `thiserror` in modules, `anyhow` only in `main.rs` / app wiring |
+| Background work | Plain threads or Tokio **only** inside services, never on the UI thread |
+
+Do not add a dependency without a clear reason; prefer small, well-maintained crates.
+
+## Architecture (layers, top depends on bottom only)
+
+1. **ui/** — window, title bar, tab strip, toolbar, address bar, menus, settings UI
+2. **core/** — commands, events, browser state, navigation/URL resolution, session
+3. **tabs/** — tab records, lifecycle state machine, restoration
+4. **services/** — history, bookmarks, downloads, permissions, privacy, search, settings
+5. **performance/** — memory monitor, resource policy, suspension/discard decisions
+6. **engine/** — the ONLY place that touches WebView2 types
+7. **platform/** — Win32 helpers, DPI, paths, filesystem
+8. **storage/** — SQLite + config file access
+9. **models/** — plain shared data types (no behavior that touches Windows or WebView2)
+
+### Hard rules
+
+- **WebView2 types never leak out of `engine/`.** The rest of the app talks to an `Engine` trait / `TabId`-based API.
+  `tabs/` knows "a tab", not "an ICoreWebView2Controller".
+- **UI never manages WebView lifecycle directly.** UI emits a `Command`; core/tabs decide; engine executes.
+- **One shared `ICoreWebView2Environment`** and one user-data folder (`%LOCALAPPDATA%\Drift\User Data`). Never create per-tab environments.
+- **Tab record ≠ live WebView.** A `BrowserTab` can exist with no controller (`NotCreated`, `Discarded`).
+- **UI thread is sacred.** All WebView2 COM calls and callbacks happen on the STA UI thread inside the Win32 message loop. No blocking I/O there; push it to services.
+- **No `unwrap()`/`expect()` in non-test code** except for true invariants, each with a comment explaining why.
+- `unsafe` is confined to `platform/` and `engine/`, each block with a `// SAFETY:` comment.
+- Browser chrome is native (Direct2D), not an HTML page inside a second WebView.
+
+### Tab lifecycle
+
+`NotCreated → Active ⇄ Background → Sleeping (TrySuspendAsync) → Discarded (controller closed) → restored on focus`
+
+Suspension is best-effort and does not guarantee memory reduction. Policies must be driven by measurements.
+
+## Commands
+
+```sh
+cargo build                  # debug build
+cargo run                    # launch Drift
+cargo build --release
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt
+```
+
+Before finishing any task: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` must pass.
+
+## Conventions
+
+- Modules are added when their feature is implemented — no empty placeholder files.
+- Unit tests live next to code (`#[cfg(test)] mod tests`); cross-module tests in `tests/`.
+- Logic that doesn't need Windows (URL resolution, lifecycle state machine, resource policy) must be pure and unit-tested.
+- Architecture decisions go in `docs/adr/NNNN-title.md` (short: context, decision, consequences).
+- Design tokens live in `src/ui/theme.rs` and must match `docs/design/tokens.md`.
+
+## Performance measurement
+
+Always measure the **whole WebView2 process group** (browser, renderer, GPU, utility processes), not only `drift.exe`.
+Metrics: cold/warm startup, idle RAM, RAM per extra tab, suspended-tab RAM, idle CPU, navigation time, restore time.
+Compare against Chrome and Edge on the same machine, same site set, same tab count.
+
+## Roadmap
+
+- **0.1 Engine Host** ← current: Win32 window, WebView2 init, load a site, back/forward/reload, clean shutdown (no orphan processes)
+- 0.2 Native browser UI: custom title bar, toolbar, address/search bar, loading indicator, multiple tabs
+- 0.3 Tab management: lifecycle, sleeping/restoration, session persistence
+- 0.4 Memory optimization: monitor, adaptive policy (Normal / Optimize / Protect), benchmarks
+- 0.5 Services: bookmarks, history, downloads, privacy, permissions, cookies
+- 1.0 Release: installer, runtime check/bootstrap, crash handling, published benchmarks
+
+## Out of scope (for now)
+
+Own rendering/JS engine, custom networking stack, extensions, AI assistant, multiple WebView2 environments, memory tuning without profiling.

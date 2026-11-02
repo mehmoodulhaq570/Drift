@@ -1,0 +1,973 @@
+# Drift Browser — Architecture & MVP Plan
+
+> Status: **Draft v1** · Last updated: 2026-11-02 · Current milestone: **MVP 0.1 — Engine Host**
+>
+> This is the source of truth for how Drift is structured and what each MVP delivers.
+> Changes to architecture decisions are recorded as ADRs in `docs/adr/` and reflected here.
+
+---
+
+## Table of contents
+
+1. [Vision & principles](#1-vision--principles)
+2. [System overview](#2-system-overview)
+3. [Layer architecture](#3-layer-architecture)
+4. [Module map & folder structure](#4-module-map--folder-structure)
+5. [Threading & process model](#5-threading--process-model)
+6. [Core: commands, events, state](#6-core-commands-events-state)
+7. [Engine integration (WebView2)](#7-engine-integration-webview2)
+8. [Tab model & lifecycle](#8-tab-model--lifecycle)
+9. [Adaptive resource management](#9-adaptive-resource-management)
+10. [UI architecture & design system](#10-ui-architecture--design-system)
+11. [Browser services](#11-browser-services)
+12. [Storage](#12-storage)
+13. [Error handling, logging & crash recovery](#13-error-handling-logging--crash-recovery)
+14. [Security & privacy](#14-security--privacy)
+15. [Testing strategy](#15-testing-strategy)
+16. [Performance measurement](#16-performance-measurement)
+17. [Build, tooling & distribution](#17-build-tooling--distribution)
+18. [MVP roadmap](#18-mvp-roadmap)
+19. [Risks & open questions](#19-risks--open-questions)
+20. [Glossary](#20-glossary)
+
+---
+
+## 1. Vision & principles
+
+**Drift** is a Windows 10/11 browser written in Rust. Microsoft WebView2 (Chromium) renders web pages;
+everything else — window, interface, tabs, navigation, storage, privacy and resource management — is ours.
+
+### Philosophy: "Balanced+"
+
+| Priority | Meaning |
+|---|---|
+| **Performance first** | The active tab is always as responsive as in Chrome or Edge. |
+| **Memory efficiency second** | Background tabs cost as little as possible, adapted to the machine. |
+| **Stability always** | We never trade correctness or crash-safety for saved megabytes. |
+| **Adaptive, not fixed** | React to real memory pressure; an 8 GB laptop and a 32 GB desktop behave differently. |
+| **Measured, not claimed** | No optimization or marketing claim without a benchmark behind it. |
+
+### Engineering principles
+
+- **Engine isolation** — only `engine/` knows WebView2 exists.
+- **Commands in, events out** — UI never mutates state or touches engines directly.
+- **Pure logic is testable logic** — URL resolution, tab lifecycle and resource policy are plain Rust, no Windows APIs.
+- **Native chrome** — the browser interface is drawn with Direct2D/DirectWrite, not an HTML page in a second WebView.
+- **Grow modules with features** — no empty placeholder files; split into crates only when compile times or boundaries demand it.
+
+---
+
+## 2. System overview
+
+```mermaid
+flowchart TB
+    User((User))
+    subgraph Drift["drift.exe (Rust, UI thread = STA + message loop)"]
+        UI["Presentation<br/>ui/"]
+        Core["Application core<br/>core/ + tabs/"]
+        Perf["Resource management<br/>performance/"]
+        Svc["Browser services<br/>services/"]
+        Eng["Engine adapter<br/>engine/"]
+        Plat["Platform<br/>platform/ + storage/"]
+    end
+    subgraph WV2["WebView2 process group (msedgewebview2.exe)"]
+        BP[Browser process]
+        RP[Renderer processes]
+        GPU[GPU process]
+        UP[Utility processes]
+    end
+    DB[(SQLite<br/>drift.db)]
+    CFG[(settings.toml)]
+    Win[Windows APIs<br/>Win32 · DWM · D2D · DirectWrite]
+
+    User --> UI
+    UI -- Command --> Core
+    Core -- Event --> UI
+    Core --> Eng
+    Core --> Svc
+    Perf -- Policy decisions --> Core
+    Eng -- Engine events --> Core
+    Eng <--> BP
+    BP --- RP & GPU & UP
+    Svc --> Plat
+    Plat --> DB & CFG & Win
+    Perf --> Plat
+```
+
+---
+
+## 3. Layer architecture
+
+Dependencies point **downward only**. A lower layer never imports a higher one.
+
+| # | Layer | Folder(s) | Responsibility | May depend on |
+|---|---|---|---|---|
+| 1 | Presentation | `ui/` | Draw chrome, capture input, render state | core, models, platform |
+| 2 | Application core | `core/`, `tabs/` | Commands, events, state, navigation, tab records, session | services, performance, engine (via trait), models |
+| 3 | Browser services | `services/` | History, bookmarks, downloads, permissions, privacy, search, settings | storage, models |
+| 4 | Resource management | `performance/` | Memory monitoring, policy decisions | platform, models |
+| 5 | Engine integration | `engine/` | WebView2 environment, controllers, events, lifecycle | platform, models |
+| 6 | Platform | `platform/`, `storage/` | Win32, DPI, paths, SQLite, config files | models |
+| — | Shared types | `models/` | Plain data types: `TabId`, `Url`, `TabLifecycle`, … | nothing |
+
+**Key rule:** `core/` and `tabs/` talk to the engine through the `Engine` trait (§7.2), never through WebView2 types.
+This lets us unit-test the core with a `FakeEngine` and keeps the door open for a different engine binding.
+
+---
+
+## 4. Module map & folder structure
+
+```
+drift-browser/
+├─ .claude/CLAUDE.md            AI assistant project guide
+├─ Cargo.toml / Cargo.lock
+├─ build.rs                     Embeds app manifest + icon (DPI awareness, Common Controls v6)
+├─ assets/
+│  ├─ icons/                    App icon (.ico), toolbar glyphs (.svg source)
+│  └─ manifest/drift.exe.manifest
+├─ docs/
+│  ├─ ARCHITECTURE.md           ← this file
+│  ├─ adr/                      Architecture Decision Records
+│  ├─ design/                   tokens.md, component specs, mockups (SVG/HTML)
+│  └─ benchmarks/               Methodology + results per release
+├─ scripts/                     bench.ps1, check-orphans.ps1, package.ps1
+├─ tests/                       Integration tests
+└─ src/
+   ├─ main.rs                   Entry: logging, COM init, App::run()
+   ├─ app/
+   │  ├─ mod.rs                 App struct: owns state, engine, services, window
+   │  └─ message_loop.rs        Win32 loop + custom WM_APP messages
+   ├─ models/
+   │  ├─ ids.rs                 TabId, WindowId, DownloadId (newtype u64)
+   │  ├─ tab.rs                 BrowserTab, TabLifecycle
+   │  └─ url.rs                 Validated URL wrapper
+   ├─ core/
+   │  ├─ commands.rs            Command enum
+   │  ├─ events.rs              AppEvent enum
+   │  ├─ state.rs               BrowserState (windows, tabs, active tab)
+   │  ├─ dispatcher.rs          Command → state change + side effects
+   │  ├─ navigation.rs          Omnibox input → URL or search
+   │  ├─ shortcuts.rs           Key bindings → Command
+   │  └─ session.rs             Save/restore session snapshot
+   ├─ tabs/
+   │  ├─ manager.rs             Create/close/switch/reorder tab records
+   │  ├─ lifecycle.rs           State machine (pure)
+   │  └─ restoration.rs         Recreate WebView for discarded tabs
+   ├─ engine/
+   │  ├─ mod.rs                 Engine trait + EngineEvent
+   │  ├─ webview2/
+   │  │  ├─ environment.rs      Shared ICoreWebView2Environment
+   │  │  ├─ tab_view.rs         Controller + CoreWebView2 per tab
+   │  │  ├─ events.rs           Event handler registration → EngineEvent
+   │  │  ├─ lifecycle.rs        TrySuspend / Resume / Close
+   │  │  ├─ permissions.rs      PermissionRequested bridging
+   │  │  └─ processes.rs        Process infos for memory measurement
+   │  └─ fake.rs                FakeEngine for tests (cfg(test) / feature)
+   ├─ performance/
+   │  ├─ memory_monitor.rs      System + process-group memory sampling
+   │  ├─ pressure.rs            PressureLevel computation
+   │  └─ policy.rs              Pure policy: state snapshot → actions
+   ├─ services/
+   │  ├─ history.rs  bookmarks.rs  downloads.rs  search.rs
+   │  ├─ permissions.rs  privacy.rs  settings.rs
+   │  └─ worker.rs              Background thread + job channel
+   ├─ storage/
+   │  ├─ db.rs                  SQLite connection + migrations
+   │  ├─ migrations/            0001_init.sql, …
+   │  └─ config.rs              settings.toml load/save
+   ├─ platform/
+   │  ├─ window.rs              Top-level window, WM_NCCALCSIZE custom frame
+   │  ├─ dpi.rs  paths.rs  dwm.rs (Mica, dark mode)
+   │  └─ runtime_check.rs       WebView2 runtime availability
+   └─ ui/
+      ├─ theme.rs               Design tokens (matches docs/design/tokens.md)
+      ├─ renderer.rs            Direct2D/DirectWrite device + resources
+      ├─ layout.rs              Chrome layout (title bar, toolbar, content rect)
+      ├─ titlebar.rs  tab_strip.rs  toolbar.rs
+      ├─ address_bar.rs         Subclassed native EDIT control
+      ├─ progress.rs            Loading indicator
+      ├─ menus.rs  context_menu.rs
+      ├─ new_tab_page.rs        Local new-tab page (served via virtual host)
+      └─ settings_ui.rs
+```
+
+---
+
+## 5. Threading & process model
+
+### 5.1 Threads in `drift.exe`
+
+| Thread | Apartment | Owns | Rules |
+|---|---|---|---|
+| **UI thread** (main) | STA | Win32 window, message loop, D2D renderer, **all WebView2 objects**, `BrowserState` | Never blocks. No disk or network I/O. |
+| **Service worker** | MTA / none | SQLite connection, file I/O | Receives jobs over a channel; replies via `PostMessage(WM_APP_SERVICE_REPLY)`. |
+| **Monitor thread** | none | Memory sampling timer | Samples every N seconds; posts `WM_APP_MEMORY_SAMPLE`. |
+
+WebView2 requires its objects to be created and used on the thread that created the environment, and that thread
+must pump messages. Tokio is **not** used on the UI thread; if a service needs async, it runs its own runtime on its own thread.
+
+### 5.2 Cross-thread messaging
+
+```mermaid
+sequenceDiagram
+    participant UI as UI thread
+    participant W as Service worker
+    UI->>W: Job::RecordVisit { url, title, time } (mpsc)
+    W->>W: INSERT INTO visits …
+    W-->>UI: PostMessage(WM_APP_SERVICE_REPLY) + reply queue
+    UI->>UI: Drain reply queue in message loop
+```
+
+### 5.3 WebView2 process group
+
+One shared **environment** → one **browser process** (`msedgewebview2.exe`) plus renderer, GPU and utility processes.
+Renderers are shared or split depending on site isolation. Memory accounting must sum the whole group (§16).
+
+---
+
+## 6. Core: commands, events, state
+
+### 6.1 Commands (input → intent)
+
+All user and system intents become a `Command`. UI widgets, keyboard shortcuts, menus and the policy engine all emit commands.
+
+```rust
+pub enum Command {
+    // Tabs
+    NewTab { url: Option<String>, background: bool },
+    CloseTab(TabId),
+    ActivateTab(TabId),
+    MoveTab { id: TabId, to_index: usize },
+    PinTab(TabId, bool),
+    ReopenClosedTab,
+    // Navigation
+    Navigate { tab: TabId, input: String },   // raw omnibox text
+    GoBack(TabId),
+    GoForward(TabId),
+    Reload { tab: TabId, bypass_cache: bool },
+    Stop(TabId),
+    // Lifecycle (usually issued by performance/policy)
+    SuspendTab(TabId),
+    DiscardTab(TabId),
+    // App
+    OpenSettings,
+    Quit,
+}
+```
+
+### 6.2 Events (state changes → observers)
+
+```rust
+pub enum AppEvent {
+    TabCreated(TabId),
+    TabClosed(TabId),
+    TabActivated(TabId),
+    TabUpdated { id: TabId, changes: TabChanges }, // title, url, favicon, loading, can_go_back…
+    TabLifecycleChanged { id: TabId, from: TabLifecycle, to: TabLifecycle },
+    NavigationFailed { id: TabId, error: NavError },
+    EngineCrashed { id: Option<TabId>, kind: CrashKind },
+    MemoryPressureChanged(PressureLevel),
+}
+```
+
+### 6.3 Dispatch flow (example: New Tab)
+
+```mermaid
+sequenceDiagram
+    participant UI as ui/tab_strip
+    participant D as core/dispatcher
+    participant TM as tabs/manager
+    participant E as engine (trait)
+    participant S as core/state
+    UI->>D: Command::NewTab { url: None }
+    D->>TM: create_record()
+    TM->>S: insert BrowserTab (NotCreated)
+    D->>E: create_view(tab_id, bounds)
+    E-->>D: EngineEvent::ViewReady(tab_id)  (async callback)
+    D->>S: lifecycle = Active, active_tab = tab_id
+    D->>E: navigate(tab_id, new-tab page)
+    D-->>UI: AppEvent::TabCreated + TabActivated
+    UI->>UI: invalidate tab strip → repaint
+```
+
+### 6.4 State
+
+`BrowserState` is the single owner of application state, lives on the UI thread, and is only mutated by the dispatcher.
+
+```rust
+pub struct BrowserState {
+    pub tabs: Vec<BrowserTab>,          // ordered as shown
+    pub active_tab: Option<TabId>,
+    pub closed_tabs: VecDeque<ClosedTab>, // for Ctrl+Shift+T (bounded, e.g. 25)
+    pub pressure: PressureLevel,
+    pub window: WindowState,            // bounds, maximized, dpi
+}
+```
+
+### 6.5 Omnibox resolution (`core/navigation.rs`)
+
+Pure function: `resolve(input: &str, search: &SearchEngine) -> Resolved`.
+
+| Input | Result |
+|---|---|
+| `https://example.com` | URL as-is |
+| `example.com`, `localhost:3000`, `192.168.1.1` | Prefix `https://` (`http://` for localhost/IP) |
+| `drift://settings` | Internal page |
+| `rust ownership`, `what is rust?` | Search URL |
+| `file:///C:/…` | Allowed, local file |
+| `javascript:…` | Rejected from omnibox |
+
+---
+
+## 7. Engine integration (WebView2)
+
+### 7.1 Binding
+
+- Default: **`webview2-com`** (COM bindings, full API surface) + **`windows`** crate.
+- Spike: evaluate `windows-webview`; adopt only if it supports everything in §7.3 (especially `TrySuspend`, process infos and memory target level).
+- Decision recorded in `docs/adr/0002-webview2-binding.md`.
+
+### 7.2 Engine trait (boundary)
+
+```rust
+pub trait Engine {
+    fn create_view(&mut self, tab: TabId, bounds: Rect) -> Result<(), EngineError>; // async; completes via ViewReady
+    fn destroy_view(&mut self, tab: TabId);
+    fn navigate(&mut self, tab: TabId, url: &Url) -> Result<(), EngineError>;
+    fn go_back(&mut self, tab: TabId);
+    fn go_forward(&mut self, tab: TabId);
+    fn reload(&mut self, tab: TabId, bypass_cache: bool);
+    fn stop(&mut self, tab: TabId);
+    fn set_visible(&mut self, tab: TabId, visible: bool);
+    fn set_bounds(&mut self, tab: TabId, bounds: Rect);
+    fn focus(&mut self, tab: TabId);
+    fn suspend(&mut self, tab: TabId);  // best-effort, async; result via EngineEvent
+    fn resume(&mut self, tab: TabId);
+    fn set_low_memory_target(&mut self, tab: TabId, low: bool);
+    fn process_group_memory(&self) -> Result<ProcessGroupMemory, EngineError>;
+}
+
+pub enum EngineEvent {
+    ViewReady(TabId),
+    NavigationStarting { tab: TabId, url: String },
+    NavigationCompleted { tab: TabId, success: bool, error: Option<NavError> },
+    SourceChanged { tab: TabId, url: String },
+    TitleChanged { tab: TabId, title: String },
+    FaviconChanged { tab: TabId, data: Vec<u8> },
+    HistoryChanged { tab: TabId, can_go_back: bool, can_go_forward: bool },
+    NewWindowRequested { opener: TabId, url: String },
+    PermissionRequested { tab: TabId, origin: String, kind: PermissionKind, reply: PermissionReply },
+    DownloadStarting { tab: TabId, info: DownloadInfo },
+    Suspended { tab: TabId, ok: bool },
+    ProcessFailed { tab: Option<TabId>, kind: CrashKind },
+}
+```
+
+### 7.3 WebView2 objects & features used
+
+| Object / API | Use in Drift | MVP |
+|---|---|---|
+| `CreateCoreWebView2EnvironmentWithOptions` | One shared environment, user data in `%LOCALAPPDATA%\Drift\User Data` | 0.1 |
+| `ICoreWebView2Controller` | One per live tab; bounds, visibility, focus, `Close()` | 0.1 |
+| `ICoreWebView2` navigation + `NavigationStarting/Completed`, `SourceChanged`, `HistoryChanged`, `DocumentTitleChanged` | Navigation and tab metadata | 0.1 |
+| `ProcessFailed` | Crash handling ("Aw, snap" page, reload) | 0.1 |
+| `NewWindowRequested` | Open popups / `target=_blank` as Drift tabs | 0.2 |
+| `FaviconChanged` / `GetFavicon` (ICoreWebView2_15) | Tab icons | 0.2 |
+| `SetVirtualHostNameToFolderMapping` | Serve local new-tab and settings pages | 0.2 |
+| `TrySuspend` / `Resume` / `IsSuspended` (ICoreWebView2_3) | Sleeping tabs (view must be hidden) | 0.3 |
+| `MemoryUsageTargetLevel` (ICoreWebView2_19) | Hint `Low` for background tabs | 0.4 |
+| `GetProcessInfos` (ICoreWebView2Environment8) | Process-group memory accounting | 0.4 |
+| `DownloadStarting` | Custom download handling | 0.5 |
+| `PermissionRequested` | Drift permission prompts | 0.5 |
+| `CookieManager`, `ClearBrowsingData` (Profile2) | Privacy controls | 0.5 |
+| `AddWebResourceRequestedFilter` | Tracker blocking (evaluate cost) | 0.5 |
+
+### 7.4 Environment options
+
+- Single user-data folder, set explicitly (never default to next to the exe).
+- Browser arguments kept minimal; each flag needs a measured reason and an ADR.
+- Default context menus and default dev tools kept in 0.1; replaced/gated by settings later.
+
+### 7.5 Shutdown
+
+1. Save session (synchronous, small).
+2. `Close()` every controller.
+3. Release environment references.
+4. Exit the message loop.
+5. `scripts/check-orphans.ps1` in CI/manual test asserts no `msedgewebview2.exe` whose parent was Drift remains.
+
+---
+
+## 8. Tab model & lifecycle
+
+### 8.1 Tab record vs. live view
+
+A **tab record** is cheap application data that always exists while the tab is open.
+A **live view** (controller + core webview) exists only in `Active`, `Background` and `Sleeping`.
+
+```rust
+pub struct BrowserTab {
+    pub id: TabId,
+    pub title: String,
+    pub url: String,
+    pub favicon: Option<FaviconRef>,
+    pub is_pinned: bool,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub is_audible: bool,           // never suspend while playing audio
+    pub has_unsaved_input: bool,    // best-effort hint, never discard if true
+    pub lifecycle: TabLifecycle,
+    pub last_active: Instant,
+    pub opener: Option<TabId>,
+}
+
+pub enum TabLifecycle { NotCreated, Active, Background, Sleeping, Discarded }
+```
+
+### 8.2 State machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> NotCreated: tab opened in background / restored from session
+    NotCreated --> Active: user activates → create view
+    [*] --> Active: new foreground tab
+    Active --> Background: user switches away (hide view)
+    Background --> Active: user switches back
+    Background --> Sleeping: policy → TrySuspend ok
+    Sleeping --> Active: user switches back → Resume
+    Background --> Discarded: policy (Protect) → Close controller
+    Sleeping --> Discarded: policy (Protect) → Close controller
+    Discarded --> Active: user switches back → recreate view + reload URL
+    Active --> [*]: close
+    Background --> [*]: close
+    Sleeping --> [*]: close
+    Discarded --> [*]: close
+    NotCreated --> [*]: close
+```
+
+`tabs/lifecycle.rs` implements this as a pure `fn transition(state, trigger) -> Result<(TabLifecycle, Vec<EngineAction>), InvalidTransition>`, fully unit-tested.
+
+### 8.3 Eligibility rules (never suspend/discard)
+
+- The active tab.
+- Tabs playing audio or capturing camera/mic/screen.
+- Pinned tabs (configurable).
+- Tabs with a pending download or unsaved form input (best-effort).
+- Tabs active within the grace period.
+
+### 8.4 Restoration
+
+| From | Action | User sees |
+|---|---|---|
+| Background | `set_visible(true)` | Instant |
+| Sleeping | `Resume()` + `set_visible(true)` | Near-instant, page state intact |
+| Discarded | Create controller → navigate to saved URL | Reload; scroll position restored where possible |
+| NotCreated (session restore) | Create on first activation | Lazy load |
+
+---
+
+## 9. Adaptive resource management
+
+### 9.1 Inputs (`performance/memory_monitor.rs`)
+
+- System: `GlobalMemoryStatusEx` (load %, available physical), `CreateMemoryResourceNotification(LowMemoryResourceNotification)`.
+- Process group: sum of working set / private bytes over `GetProcessInfos` PIDs (via `K32GetProcessMemoryInfo`).
+- Tab activity: last active time, audible, pinned, loading.
+
+Sampling: every 5 s normally, every 1 s under elevated pressure. Sampling itself must cost < 0.1 % CPU.
+
+### 9.2 Pressure levels
+
+| Level | Trigger (initial values, tuned by benchmarks in 0.4) | Behaviour |
+|---|---|---|
+| **Normal** | Memory load < 70 % | Background tabs sleep after `sleep_after` (default 10 min; 5 min on ≤ 8 GB) |
+| **Optimize** | 70–85 %, or Drift group > budget | Sleep eligible background tabs after 1 min; set `MemoryUsageTargetLevel::Low` on background tabs |
+| **Protect** | > 85 % or Windows low-memory notification | Discard least-recently-used eligible tabs until back under threshold; never the active tab |
+
+Budget scales with installed RAM (e.g. 25 % of physical as a soft group budget). Hysteresis (5 %) prevents flapping.
+
+### 9.3 Policy engine (pure)
+
+```rust
+pub fn evaluate(snapshot: &ResourceSnapshot, tabs: &[TabView], cfg: &PolicyConfig) -> Vec<Command>;
+```
+
+The policy only **proposes** `SuspendTab` / `DiscardTab` commands; the dispatcher validates them against the lifecycle
+state machine. This keeps policy testable with synthetic snapshots.
+
+### 9.4 User controls
+
+Settings → Performance: sleep timer, "never sleep these sites" list, memory saver mode (Off / Balanced / Max), show sleeping indicator.
+
+---
+
+## 10. UI architecture & design system
+
+### 10.1 Rendering approach
+
+- **Top-level window:** Win32, custom frame via `WM_NCCALCSIZE`; `WM_NCHITTEST` for drag regions, caption buttons and resize borders; Snap Layouts support on the maximize button.
+- **Backdrop:** Windows 11 Mica via `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`; solid fallback on Windows 10.
+- **Chrome drawing:** Direct2D + DirectWrite into the top band (title bar + tab strip + toolbar). Retained-mode widget tree with dirty-rect invalidation; no continuous redraw loop.
+- **Address bar:** native `EDIT` control, subclassed and restyled — gives IME, selection, clipboard, accessibility for free.
+- **Content area:** WebView2 controller bounds = window client rect minus chrome height.
+- **Internal pages** (new tab, settings, history, downloads): local HTML served through a virtual host mapping inside the tab's own WebView — not a second runtime.
+- **DPI:** Per-Monitor V2 manifest; all layout in DIPs, scaled on `WM_DPICHANGED`.
+- **Accessibility:** UI Automation providers for tab strip and toolbar buttons (MVP 0.5+); keyboard reachable from 0.2.
+
+### 10.2 Layout
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ [◉] [Tab 1 ×] [Tab 2 ×] [Tab 3 ×] [+]         (drag area)  ─  ▢  ✕ │  Title bar + tabs  40 dip
+├──────────────────────────────────────────────────────────────────────┤
+│ ←  →  ⟳   [🔒 example.com/path                         ☆ ]   ⬇  ⋯   │  Toolbar           44 dip
+├──────────────────────────────────────────────────────────────────────┤  Progress bar 2 dip (overlay)
+│                                                                      │
+│                       WebView2 content                               │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 10.3 Design tokens (summary — full spec in `docs/design/tokens.md`)
+
+| Token group | Values |
+|---|---|
+| Typeface | Segoe UI Variable (Text for UI, Display for headings); fallback Segoe UI |
+| Type scale | 12 caption · 13 tab/body · 14 address bar · 20 page title |
+| Spacing | 4-dip grid: 4, 8, 12, 16, 24, 32 |
+| Radius | 4 (buttons) · 8 (tabs, address bar) · 12 (menus, flyouts) |
+| Motion | 120 ms hover/press · 200 ms tab open/close · ease-out cubic; respects "Animation effects off" |
+| Color | Semantic tokens: `surface.base`, `surface.raised`, `surface.tab.active`, `text.primary`, `text.secondary`, `accent`, `border.subtle`, `state.hover`, `state.pressed`, `danger`; light + dark sets; accent follows Windows accent colour by default |
+| Icons | 16 dip outline glyphs, 1.5 px stroke, authored as SVG, rendered as D2D geometry |
+
+### 10.4 Components
+
+| Component | States | MVP |
+|---|---|---|
+| Caption buttons | rest, hover, pressed, inactive window | 0.2 |
+| Tab | active, inactive, hover, loading, sleeping (dimmed + moon badge), discarded, pinned, audible, crashed | 0.2–0.3 |
+| New tab button | rest, hover, pressed | 0.2 |
+| Toolbar button | rest, hover, pressed, disabled | 0.2 |
+| Address bar | idle, focused, editing, secure/insecure/internal indicator | 0.2 |
+| Progress bar | indeterminate start, determinate, complete fade | 0.2 |
+| Menu / flyout | items, separators, shortcuts, submenus | 0.2 |
+| Permission prompt | anchored flyout under address bar | 0.5 |
+| Download shelf / flyout | in progress, done, failed | 0.5 |
+
+### 10.5 Design deliverables
+
+- `docs/design/tokens.md` — authoritative tokens (mirrored by `src/ui/theme.rs`).
+- `docs/design/mockups/` — SVG/HTML mockups for each component state, light and dark.
+- `assets/icons/` — app icon (16→256 px .ico) and toolbar glyph SVG sources.
+- Figma file (maintained by design) built from the same tokens.
+
+---
+
+## 11. Browser services
+
+| Service | Responsibility | Storage | MVP |
+|---|---|---|---|
+| `settings` | Load/save/validate user preferences, change notifications | `settings.toml` | 0.2 |
+| `search` | Search engine list, default engine, URL templates | settings | 0.2 |
+| `session` (core) | Snapshot open tabs/window; crash-safe restore | `session.json` (atomic write) | 0.3 |
+| `history` | Record visits, query for omnibox suggestions and history page | SQLite | 0.5 |
+| `bookmarks` | Folders, bookmark bar, import from Chrome/Edge (later) | SQLite | 0.5 |
+| `downloads` | Track, pause/resume/cancel, open folder | SQLite + WebView2 download ops | 0.5 |
+| `permissions` | Per-origin decisions (camera, mic, location, notifications, clipboard) | SQLite | 0.5 |
+| `privacy` | Clear browsing data, tracking-prevention level, cookie rules | SQLite + WebView2 profile APIs | 0.5 |
+
+All services run on the service worker thread (§5) and expose a typed request/response API to the core.
+
+---
+
+## 12. Storage
+
+### 12.1 Locations
+
+```
+%LOCALAPPDATA%\Drift\
+├─ User Data\          WebView2 user data folder (cookies, cache, site storage — managed by WebView2)
+├─ drift.db            SQLite (WAL mode)
+├─ settings.toml
+├─ session.json
+└─ logs\drift-YYYY-MM-DD.log  (rotated, keep 7)
+```
+
+### 12.2 SQLite schema (initial)
+
+```sql
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+
+CREATE TABLE urls (
+  id INTEGER PRIMARY KEY,
+  url TEXT NOT NULL UNIQUE,
+  title TEXT,
+  visit_count INTEGER NOT NULL DEFAULT 0,
+  typed_count INTEGER NOT NULL DEFAULT 0,
+  last_visit INTEGER NOT NULL           -- unix ms
+);
+CREATE TABLE visits (
+  id INTEGER PRIMARY KEY,
+  url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
+  visit_time INTEGER NOT NULL,
+  transition INTEGER NOT NULL           -- typed, link, reload, …
+);
+CREATE INDEX visits_time ON visits(visit_time);
+
+CREATE TABLE bookmarks (
+  id INTEGER PRIMARY KEY,
+  parent_id INTEGER REFERENCES bookmarks(id) ON DELETE CASCADE,
+  kind INTEGER NOT NULL,                -- 0 = folder, 1 = url
+  title TEXT NOT NULL,
+  url TEXT,
+  position INTEGER NOT NULL,
+  created INTEGER NOT NULL
+);
+
+CREATE TABLE downloads (
+  id INTEGER PRIMARY KEY,
+  url TEXT NOT NULL,
+  path TEXT NOT NULL,
+  mime TEXT,
+  total_bytes INTEGER,
+  received_bytes INTEGER NOT NULL DEFAULT 0,
+  state INTEGER NOT NULL,               -- in_progress, complete, failed, cancelled
+  started INTEGER NOT NULL,
+  ended INTEGER
+);
+
+CREATE TABLE site_permissions (
+  origin TEXT NOT NULL,
+  kind INTEGER NOT NULL,
+  decision INTEGER NOT NULL,            -- allow, block, ask
+  updated INTEGER NOT NULL,
+  PRIMARY KEY (origin, kind)
+);
+```
+
+Migrations are numbered SQL files applied at startup inside a transaction.
+
+### 12.3 Session file
+
+Written atomically (write temp → `ReplaceFileW`) on tab changes (debounced 2 s) and on exit.
+Contains window bounds and per-tab `{ url, title, pinned, index, active }`. Restored tabs start `NotCreated` except the active one.
+
+---
+
+## 13. Error handling, logging & crash recovery
+
+- **Errors:** `thiserror` enums per module (`EngineError`, `StorageError`, …); `anyhow` only in `main.rs`.
+- **No panics in normal flow.** A panic hook logs the panic and writes a crash marker; next start offers session restore.
+- **Logging:** `tracing` with file + debug-console sinks; `RUST_LOG`-style filter in settings; no URLs logged at `info` level in release (privacy).
+- **WebView2 failures:**
+
+| Failure | Response |
+|---|---|
+| Runtime missing | Native dialog with download link (0.1); bundled bootstrapper (1.0) |
+| Environment creation fails | Dialog + log; exit cleanly |
+| Renderer crash (`ProcessFailed`, render process exited) | Mark tab crashed, show internal error page with Reload |
+| Browser process exited | Recreate environment, recreate live tabs from records |
+| Navigation error | Internal error page (offline, DNS, cert) with retry |
+
+---
+
+## 14. Security & privacy
+
+- WebView2 sandbox and site isolation stay on; no flags weakening them.
+- Host ↔ page messaging (`WebMessageReceived`) only enabled for internal `drift://` pages, with origin checks on every message.
+- No host objects injected into arbitrary websites.
+- Omnibox rejects `javascript:` URLs; internal pages are not navigable from web content.
+- Default tracking prevention: **Balanced** (WebView2 `PreferredTrackingPreventionLevel`).
+- No telemetry by default. Any future telemetry is opt-in and documented.
+- Release builds are code-signed (1.0).
+
+---
+
+## 15. Testing strategy
+
+| Level | What | How |
+|---|---|---|
+| Unit | Omnibox resolution, lifecycle state machine, resource policy, session (de)serialization, settings validation, SQL queries | `cargo test`, in-memory SQLite |
+| Core integration | Dispatcher + tab manager + policy against `FakeEngine` | `tests/core_*.rs` |
+| Engine integration | Real WebView2: create view, navigate to local test pages, suspend/resume, close → no orphans | `tests/engine_*.rs`, `#[ignore]` by default, run on Windows CI |
+| Manual / exploratory | DPI changes, multi-monitor, dark mode, Snap Layouts, keyboard-only use | Checklist in `docs/testing/manual.md` |
+| Performance | Benchmarks in §16 | `scripts/bench.ps1`, results in `docs/benchmarks/` |
+
+Quality gate on every change: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+
+---
+
+## 16. Performance measurement
+
+### 16.1 Metrics
+
+| Metric | Definition |
+|---|---|
+| Cold startup | Process start → first page `NavigationCompleted`, after reboot / cache flush |
+| Warm startup | Same, second launch |
+| Time to chrome | Process start → first chrome paint |
+| Idle RAM | Whole process group, one `about:blank` tab, after 60 s idle |
+| RAM per tab | Δ group private bytes per additional tab from the site set |
+| Sleeping-tab RAM | Group memory after N tabs suspended (vs. background) |
+| Discarded-tab RAM | Group memory after N tabs discarded |
+| Idle CPU | Average CPU over 5 min with 10 background tabs |
+| Navigation time | `NavigationStarting` → `NavigationCompleted` for the site set |
+| Restore time | Activation → first paint for sleeping and discarded tabs |
+
+### 16.2 Method
+
+- Same machine, Windows build, network, window size and site set (`docs/benchmarks/sites.md`: ~20 popular sites — news, video, docs, webmail, SPA).
+- Drift vs. Chrome vs. Edge, default settings, fresh profiles, 5 runs each, report median and p90.
+- Whole process group memory; private working set as primary number, commit as secondary.
+- **No targets are set before the 0.1/0.3 baselines exist.** Targets are added to this section after baselines.
+
+---
+
+## 17. Build, tooling & distribution
+
+- **Toolchain:** stable Rust, `x86_64-pc-windows-msvc`; `aarch64-pc-windows-msvc` evaluated for 1.0.
+- **Manifest** (via `build.rs`): Per-Monitor V2 DPI awareness, Common Controls v6, supported OS GUIDs, `asInvoker`.
+- **Release profile:** `lto = "thin"`, `codegen-units = 1`, `panic = "abort"` considered after crash handling lands, `strip = "symbols"` with PDBs kept for crash analysis.
+- **CI** (GitHub Actions, `windows-latest`): fmt, clippy, unit tests, build release; engine tests on a schedule.
+- **Installer (1.0):** MSIX or WiX MSI (decided by ADR), per-user install, WebView2 Evergreen bootstrapper, file/URL associations, default-browser registration.
+- **Updates:** post-1.0 decision.
+
+---
+
+## 18. MVP roadmap
+
+Each MVP is a usable, demoable build. An MVP is **done** only when every acceptance criterion passes and the quality gate is green.
+
+### MVP 0 — Foundations & spikes
+
+**Goal:** remove the two biggest technical unknowns before writing product code.
+
+| Scope | Deliverable |
+|---|---|
+| Repo setup | `git init`, Cargo project, `.gitignore`, `rustfmt.toml`, clippy config, CI workflow |
+| Spike A — custom frame | Win32 window with custom title bar, Mica backdrop, caption buttons, Snap Layouts, WebView2 below it |
+| Spike B — memory | 10 tabs on the site set: measure group memory in background vs. suspended vs. discarded |
+| Spike C — binding | `windows-webview` vs. `webview2-com` checklist against §7.3 |
+| ADRs | 0001 UI rendering approach · 0002 WebView2 binding · 0003 threading model |
+| Design | Brand direction, app icon v1, `tokens.md` v1, mockups for title bar + tab strip + toolbar (light & dark) |
+
+**Acceptance:** spike results written in `docs/benchmarks/spike-b.md`; ADRs accepted; design direction approved by product owner.
+
+---
+
+### MVP 0.1 — Engine Host
+
+**Goal:** a native window that browses the web reliably.
+
+**Features**
+- Win32 main window (standard frame is fine here), Per-Monitor V2 DPI aware.
+- WebView2 runtime check with a helpful error dialog.
+- Shared environment with explicit user-data folder.
+- One WebView filling the client area; resizes with the window.
+- Minimal temporary input: Ctrl+L prompt or simple native edit for URL entry.
+- Back (Alt+←), Forward (Alt+→), Reload (F5 / Ctrl+R), Hard reload (Ctrl+F5), Stop (Esc).
+- Window title shows page title.
+- Navigation errors and renderer crashes show a simple error page with retry.
+- Logging to file.
+- Clean shutdown.
+
+**Modules introduced:** `main`, `app/`, `platform/{window,dpi,paths,runtime_check}`, `engine/` (trait + webview2 impl), `core/{commands,navigation}`, `models/`.
+
+**Acceptance criteria**
+- [ ] Loads https://example.com, a YouTube video, Google Docs and a heavy news site correctly.
+- [ ] Back/forward/reload/stop work via shortcuts.
+- [ ] Moving the window between 100 % and 200 % DPI monitors keeps content crisp and correctly sized.
+- [ ] Killing a renderer from Task Manager shows the error page; Reload recovers.
+- [ ] After closing Drift, `scripts/check-orphans.ps1` reports zero leftover WebView2 processes (10 consecutive runs).
+- [ ] Baseline numbers recorded: cold/warm startup, idle RAM.
+- [ ] Omnibox resolver unit tests pass.
+
+**Out of scope:** tabs, custom chrome, settings, persistence.
+
+---
+
+### MVP 0.2 — Native Browser Interface
+
+**Goal:** Drift looks and feels like a real, modern Windows browser.
+
+**Features**
+- Custom frame: title bar merged with tab strip, Mica, caption buttons, Snap Layouts, correct drag/resize hit-testing.
+- Direct2D/DirectWrite renderer with tokens from `ui/theme.rs`; light/dark follows Windows; accent colour follows Windows.
+- Tab strip: multiple tabs, new tab (+), close (×), click to switch, middle-click close, title + favicon + loading spinner, overflow shrink.
+- Toolbar: back, forward, reload/stop toggle, address bar, app menu (⋯).
+- Address bar: focus with Ctrl+L / F6, select-all on focus, Enter navigates, Esc reverts, security indicator (https / http / internal).
+- Search engine resolution (default configurable in settings.toml).
+- Loading progress bar.
+- `target=_blank` and `window.open` open as new Drift tabs.
+- Local new-tab page (clock-free, minimal: search box + top sites placeholder).
+- Keyboard shortcuts: Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9, Ctrl+L, F11 fullscreen.
+- Settings file (`settings.toml`) with defaults: search engine, theme override, homepage.
+- Command/event dispatcher in `core/` — UI is fully command-driven.
+
+**Acceptance criteria**
+- [ ] Visual review against approved mockups in light and dark mode (pixel deviation ≤ 1 dip on key metrics).
+- [ ] Chrome repaints only on change; idle CPU of chrome ≈ 0 %.
+- [ ] 20 tabs open/close/switch with no visible flicker and no leaked controllers (verified in logs).
+- [ ] Snap Layouts flyout appears on maximize-button hover (Windows 11).
+- [ ] Full keyboard operation of toolbar and tabs.
+- [ ] Startup time not regressed by > 10 % vs. 0.1 baseline.
+- [ ] Dispatcher tests with `FakeEngine` cover new/close/activate/navigate.
+
+**Out of scope:** sleeping tabs, session restore, history, bookmarks.
+
+---
+
+### MVP 0.3 — Tab Management
+
+**Goal:** many tabs feel effortless; nothing is lost on restart.
+
+**Features**
+- Full lifecycle state machine (§8) with `Background`, `Sleeping` (`TrySuspend`), `Discarded`, `NotCreated`.
+- Time-based sleeping of background tabs (fixed timer in this MVP).
+- Eligibility rules: audio, capture, pinned, recent activity.
+- Sleeping/discarded visual indicators on tabs.
+- Session persistence: atomic `session.json`; restore on startup with lazy tab creation.
+- Crash recovery: restore last session after an unclean exit.
+- Pinned tabs; drag to reorder; drag-out deferred.
+- Reopen closed tab (Ctrl+Shift+T), bounded stack.
+- Tab context menu: reload, duplicate, pin, mute, close others, close to the right.
+
+**Acceptance criteria**
+- [ ] Lifecycle state machine: every valid/invalid transition unit-tested.
+- [ ] A tab playing audio is never suspended; verified by test page.
+- [ ] Restarting Drift with 30 tabs restores all of them; only the active tab loads at startup.
+- [ ] Killing Drift via Task Manager → next start restores the session.
+- [ ] Sleeping tab resumes with page state intact (form text, scroll) on the test page.
+- [ ] Discarded tab reloads to the same URL.
+- [ ] Memory measured: background vs. sleeping vs. discarded per tab, recorded in `docs/benchmarks/0.3.md`.
+
+**Out of scope:** pressure-adaptive policy, settings UI.
+
+---
+
+### MVP 0.4 — Adaptive Memory & Performance
+
+**Goal:** Drift adapts to the machine and proves it with numbers.
+
+**Features**
+- Memory monitor (system + process group) on its own thread.
+- Pressure levels Normal / Optimize / Protect with hysteresis and RAM-scaled thresholds (§9).
+- Pure policy engine issuing `SuspendTab` / `DiscardTab` commands.
+- `MemoryUsageTargetLevel::Low` for background tabs under Optimize.
+- Windows low-memory notification handling.
+- Performance settings: memory saver mode, sleep timer, never-sleep site list.
+- Internal `drift://performance` page: per-tab state, group memory, current pressure level.
+- Benchmark harness `scripts/bench.ps1` + report.
+- Profiling pass on startup and tab switching.
+
+**Acceptance criteria**
+- [ ] Policy unit tests with synthetic snapshots cover all three levels and hysteresis.
+- [ ] Stress test (open site set ×3 on an 8 GB machine or with a memory-hog tool): Drift moves through Optimize → Protect and back to Normal without crashing or discarding the active tab.
+- [ ] Monitor overhead < 0.1 % CPU average.
+- [ ] Full benchmark (§16) vs. Chrome and Edge published in `docs/benchmarks/0.4.md`.
+- [ ] Targets for 1.0 set in §16 based on these baselines.
+
+---
+
+### MVP 0.5 — Browser Services
+
+**Goal:** Drift is usable as a daily browser.
+
+**Features**
+- SQLite storage with migrations on the service worker thread.
+- History: recording, `drift://history` page with search and delete.
+- Omnibox suggestions from history + bookmarks + search engine (debounced, off UI thread).
+- Bookmarks: star button, bookmark bar (toggle), `drift://bookmarks` manager, folders.
+- Downloads: custom flyout, progress, pause/resume/cancel, open/show in folder, `drift://downloads`.
+- Permissions: Drift-styled prompt for camera, mic, location, notifications, clipboard; per-site memory; site info flyout from the lock icon.
+- Privacy: clear browsing data (time ranges), tracking-prevention level, cookie controls (block third-party option), InPrivate window (separate in-memory profile).
+- Settings UI: `drift://settings` (general, search, appearance, privacy, performance, downloads).
+- Find in page (Ctrl+F), zoom (Ctrl +/−/0) with per-site memory, print (Ctrl+P).
+
+**Acceptance criteria**
+- [ ] 10 000 history entries: suggestion latency < 50 ms p95, UI thread never blocked > 16 ms by services.
+- [ ] Permission decisions persist and can be revoked from settings and site info.
+- [ ] Clearing data actually removes cookies/cache (verified on a test site).
+- [ ] InPrivate window leaves no history, cookies or cache on disk after close.
+- [ ] Download of a 1 GB file survives pause/resume.
+- [ ] Settings changes apply live without restart where possible.
+
+---
+
+### MVP 1.0 — Production Release
+
+**Goal:** a signed, installable, stable browser for public users.
+
+**Features**
+- Installer (MSIX or WiX MSI per ADR) with WebView2 Evergreen bootstrapper.
+- Default-browser registration, URL/file associations, jump list, taskbar pinning.
+- First-run experience: welcome, theme, search engine, import bookmarks (Chrome/Edge).
+- Crash handling: panic hook, minidumps, crash marker, restore prompt; optional opt-in crash reporting.
+- Accessibility: UI Automation for chrome, Narrator pass, high-contrast theme.
+- Localization scaffolding (English first, string tables).
+- Code signing, versioning, release notes, update strategy ADR.
+- Published benchmarks vs. Chrome and Edge.
+
+**Acceptance criteria**
+- [ ] Clean install/uninstall on fresh Windows 10 22H2 and Windows 11 machines (with and without WebView2 preinstalled).
+- [ ] 8-hour soak test with 50 tabs: no crash, no unbounded memory growth.
+- [ ] Narrator can operate tabs, toolbar and address bar.
+- [ ] All targets set in §16 met or explicitly waived in release notes.
+- [ ] Zero known P0/P1 bugs.
+
+---
+
+### Post-1.0 candidates (not committed)
+
+Vertical tabs · tab groups · split view · reading mode · sync · extensions (WebView2 browser extensions API) · profiles · ARM64 build · auto-update.
+
+### Timeline summary
+
+```mermaid
+gantt
+    title Drift MVP timeline (estimates, single developer)
+    dateFormat YYYY-MM-DD
+    axisFormat %b %d
+    section Build
+    MVP 0 Foundations      :m0, 2026-11-03, 7d
+    MVP 0.1 Engine Host    :m1, after m0, 12d
+    MVP 0.2 Native UI      :m2, after m1, 20d
+    MVP 0.3 Tabs           :m3, after m2, 14d
+    MVP 0.4 Memory         :m4, after m3, 14d
+    MVP 0.5 Services       :m5, after m4, 28d
+    MVP 1.0 Release        :m6, after m5, 28d
+```
+
+---
+
+## 19. Risks & open questions
+
+| Risk / question | Impact | Mitigation |
+|---|---|---|
+| Custom frame + WebView2 hit-testing and Snap Layouts edge cases | High | Spike A in MVP 0 before committing |
+| `TrySuspend` saves less memory than hoped | Medium | Spike B measures it; Discard path is the fallback |
+| Rust binding missing an API we need | Medium | `webview2-com` covers full COM surface; raw COM as last resort |
+| Owner-drawn UI effort (accessibility, text, animations) | High | Native EDIT for text input; UIA work scheduled explicitly in 1.0 |
+| WebView2 Evergreen runtime updates change behaviour | Medium | Engine integration tests on schedule; pin minimum runtime version |
+| Shared environment means one browser-process crash affects all tabs | Medium | Recreate environment and live tabs from records (§13) |
+| Extensions support expectations | Low (post-1.0) | Explicitly out of scope until 1.0 |
+| Open: MSIX vs. WiX MSI | — | ADR during 1.0 |
+| Open: drag tab out into new window (multi-window) | — | Decide in 0.3; architecture already keys state by `WindowId` |
+
+---
+
+## 20. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Chrome** | The browser's own interface (title bar, tabs, toolbar) — not Google Chrome |
+| **Environment** | `ICoreWebView2Environment`: shared WebView2 browser process + user-data folder |
+| **Controller** | `ICoreWebView2Controller`: hosts one WebView in our window (bounds, visibility, focus) |
+| **Live view** | A tab that currently has a controller |
+| **Sleeping** | Live view suspended via `TrySuspend`; page state kept, timers paused |
+| **Discarded** | Controller closed; only the tab record remains; reload on activation |
+| **Process group** | All `msedgewebview2.exe` processes belonging to Drift's environment |
+| **Pressure level** | Normal / Optimize / Protect, from the memory monitor |
+| **ADR** | Architecture Decision Record in `docs/adr/` |
+| **DIP** | Device-independent pixel (1/96 inch) |
