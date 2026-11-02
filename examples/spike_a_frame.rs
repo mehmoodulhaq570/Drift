@@ -277,18 +277,25 @@ fn hit_test_client(hwnd: HWND, x: i32, y: i32) -> u32 {
 }
 
 fn show_system_menu(hwnd: HWND, x: i32, y: i32) {
-    // SAFETY: the system menu belongs to hwnd and is used synchronously on its thread.
+    // Without WS_SYSMENU, GetSystemMenu returns null, so we build the window menu ourselves.
+    // SAFETY: the menu is created, shown modally and destroyed on this thread.
     unsafe {
-        let menu = GetSystemMenu(hwnd, false);
-        if menu.is_invalid() {
+        let Ok(menu) = CreatePopupMenu() else {
             return;
-        }
+        };
         let maximized = is_maximized(hwnd);
         let state = |enabled: bool| if enabled { MF_ENABLED } else { MF_GRAYED };
-        let _ = EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | state(maximized));
-        let _ = EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | state(!maximized));
-        let _ = EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | state(!maximized));
-        let _ = EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | state(!maximized));
+        for (id, label, enabled) in [
+            (SC_RESTORE, w!("&Restore"), maximized),
+            (SC_MOVE, w!("&Move"), !maximized),
+            (SC_SIZE, w!("&Size"), !maximized),
+            (SC_MINIMIZE, w!("Mi&nimize"), true),
+            (SC_MAXIMIZE, w!("Ma&ximize"), !maximized),
+        ] {
+            let _ = AppendMenuW(menu, MF_STRING | state(enabled), id as usize, label);
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, SC_CLOSE as usize, w!("&Close	Alt+F4"));
         let _ = SetMenuDefaultItem(menu, SC_CLOSE, 0);
         let cmd = TrackPopupMenu(
             menu,
@@ -299,6 +306,7 @@ fn show_system_menu(hwnd: HWND, x: i32, y: i32) {
             hwnd,
             None,
         );
+        let _ = DestroyMenu(menu);
         if cmd.0 != 0 {
             let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(cmd.0 as usize), LPARAM(0));
         }

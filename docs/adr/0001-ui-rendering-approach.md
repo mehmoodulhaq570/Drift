@@ -17,7 +17,8 @@ Verified in Spike A (`examples/spike_a_frame.rs`, see `docs/benchmarks/spike-a.m
 - `DwmExtendFrameIntoClientArea(-1)` + `DWMWA_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW` gives Mica behind our chrome.
 - A premultiplied-alpha `ID2D1HwndRenderTarget` draws over Mica correctly.
 - **The window must not have `WS_SYSMENU`**, otherwise DWM paints its own caption buttons beneath ours
-  (visible as doubled glyphs). We show the system menu ourselves (right-click title bar, Alt+Space).
+  (visible as doubled glyphs). `GetSystemMenu` then returns null, so we build the window menu with
+  `CreatePopupMenu` and show it on right-click of the title bar and on Alt+Space (`WM_SYSCOMMAND SC_KEYMENU`).
 - Returning `HTMAXBUTTON` from `WM_NCHITTEST` (and swallowing `WM_NCLBUTTONDOWN`) is what enables Snap Layouts.
 
 ## Consequences

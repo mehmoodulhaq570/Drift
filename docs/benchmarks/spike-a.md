@@ -12,14 +12,15 @@
 | Page title shown in mock tab and taskbar | Pass |
 | Hit-testing: caption drag, min/max/close, top/left/bottom-right resize | Pass (probed via `WM_NCHITTEST`) |
 | Single set of caption buttons | Pass after removing `WS_SYSMENU` (see ADR 0001) |
-| Clean shutdown, zero orphaned `msedgewebview2.exe` | Pass (2/2 runs, `scripts/check-orphans.ps1`) |
-| Snap Layouts flyout on maximize hover | Wired (`HTMAXBUTTON`); **needs manual confirmation** |
-| Alt+Space / right-click title bar system menu | Implemented; **needs manual confirmation** |
-| Per-monitor DPI change | Implemented (`WM_DPICHANGED`); **needs manual test on 2 monitors** |
-| Dark mode switch at runtime | Implemented (`WM_SETTINGCHANGE`); **needs manual test** |
+| Clean shutdown, zero orphaned `msedgewebview2.exe` | Pass (every run, `scripts/check-orphans.ps1`) |
+| Snap Layouts flyout on maximize hover | Pass — flyout appears, button shows hover state |
+| Alt+Space / right-click title bar window menu | Pass after fix — `GetSystemMenu` returns null without `WS_SYSMENU`, so we build our own popup menu. Alt+Space reaches us even when WebView2 has focus. Maximize/Restore via menu verified |
+| Per-monitor DPI change | Implemented (`WM_DPICHANGED`); renders correctly at 125 %. **Untested**: only one monitor available |
+| Dark mode switch at runtime | Pass — chrome and page content switch live in both directions |
+| Maximized window title bar not clipped | Pass |
 
 ## Lessons for MVP 0.1/0.2
-- Keep the window style without `WS_SYSMENU` and own the system menu.
+- Keep the window style without `WS_SYSMENU` and own the window menu (`CreatePopupMenu`; `GetSystemMenu` is null).
 - WebView2 calls can re-enter the window procedure; never hold a `RefCell` borrow across them.
 - Create brushes/text formats once per theme change instead of per paint (spike recreates brushes each paint).
 - `PrintWindow` does not render Mica; use real screen captures for visual review.
