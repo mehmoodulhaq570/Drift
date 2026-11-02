@@ -51,7 +51,10 @@ Do not add a dependency without a clear reason; prefer small, well-maintained cr
 
 ### Tab lifecycle
 
-`NotCreated → Active ⇄ Background → Sleeping (TrySuspendAsync) → Discarded (controller closed) → restored on focus`
+`NotCreated → Active ⇄ Background (Low memory target) → Sleeping (TrySuspend) → Discarded (controller closed) → restored on focus`
+
+Measured per idle background tab (Spike B): ~165 MB hidden, ~50 MB Low, ~15 MB suspended, 0 discarded.
+Discard only under Protect pressure (ADR 0004).
 
 Suspension is best-effort and does not guarantee memory reduction. Policies must be driven by measurements.
 
@@ -84,7 +87,7 @@ Compare against Chrome and Edge on the same machine, same site set, same tab cou
 
 ## Roadmap
 
-- **MVP 0 Foundations** ← current: repo + CI done, Spike A (custom frame) done, Spike C (binding) done; Spike B (memory) + design direction pending
+- **MVP 0 Foundations** ← current: repo + CI, Spikes A/B/C, ADRs 0001–0004 done; design direction v1 (`docs/design/tokens.md`) awaiting owner approval
 - **0.1 Engine Host**: Win32 window, WebView2 init, load a site, back/forward/reload, clean shutdown (no orphan processes)
 - 0.2 Native browser UI: custom title bar, toolbar, address/search bar, loading indicator, multiple tabs
 - 0.3 Tab management: lifecycle, sleeping/restoration, session persistence

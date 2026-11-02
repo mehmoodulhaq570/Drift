@@ -471,19 +471,30 @@ stateDiagram-v2
 
 ### 9.1 Inputs (`performance/memory_monitor.rs`)
 
-- System: `GlobalMemoryStatusEx` (load %, available physical), `CreateMemoryResourceNotification(LowMemoryResourceNotification)`.
+- System: `GlobalMemoryStatusEx` (load %, available physical), `GetPerformanceInfo` (commit charge vs. commit limit), `CreateMemoryResourceNotification(LowMemoryResourceNotification)`.
 - Process group: sum of working set / private bytes over `GetProcessInfos` PIDs (via `K32GetProcessMemoryInfo`).
 - Tab activity: last active time, audible, pinned, loading.
 
 Sampling: every 5 s normally, every 1 s under elevated pressure. Sampling itself must cost < 0.1 % CPU.
 
-### 9.2 Pressure levels
+### 9.2 Tiers and pressure levels (ADR 0004, measured in Spike B)
+
+Measured per idle background tab: ~165 MB hidden · ~50 MB at `MemoryUsageTargetLevel::Low` · ~15 MB suspended · 0 MB discarded
+(`docs/benchmarks/spike-b.md`).
+
+| Tier | Action | Undo cost |
+|---|---|---|
+| T1 | Hide + `MemoryUsageTargetLevel::Low` (~30 s after leaving the tab) | none |
+| T2 | `TrySuspend` → Sleeping | milliseconds |
+| T3 | Close controller → Discarded | 2–3 s reload, page state lost |
 
 | Level | Trigger (initial values, tuned by benchmarks in 0.4) | Behaviour |
 |---|---|---|
-| **Normal** | Memory load < 70 % | Background tabs sleep after `sleep_after` (default 10 min; 5 min on ≤ 8 GB) |
-| **Optimize** | 70–85 %, or Drift group > budget | Sleep eligible background tabs after 1 min; set `MemoryUsageTargetLevel::Low` on background tabs |
-| **Protect** | > 85 % or Windows low-memory notification | Discard least-recently-used eligible tabs until back under threshold; never the active tab |
+| **Normal** | Memory load < 70 % | T1 always; T2 after `sleep_after` (default 10 min; 5 min on ≤ 8 GB) |
+| **Optimize** | 70–85 %, or Drift group > soft budget | T2 after 1 min |
+| **Protect** | > 85 %, Windows low-memory notification, or commit ≥ 90 % of commit limit | T3 on least-recently-used eligible tabs until back under threshold; never the active tab |
+
+Low and Suspend reduce RAM but **not commit charge**; only T3 releases commit, which is why Protect also watches commit.
 
 Budget scales with installed RAM (e.g. 25 % of physical as a soft group budget). Hysteresis (5 %) prevents flapping.
 
