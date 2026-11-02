@@ -14,7 +14,7 @@ React to real memory pressure; never enforce a fixed RAM cap. Never claim saving
 |---|---|
 | Language | Rust (stable, `x86_64-pc-windows-msvc`) |
 | Windowing / UI | Win32 via the `windows` crate; chrome drawn with Direct2D + DirectWrite |
-| Engine binding | `webview2-com` (default); `windows-webview` evaluated in a spike, adopt only if it covers what we need |
+| Engine binding | `webview2-com` 0.39 (ADR 0002). Its `windows` dep pins ours (0.62) — upgrade both together |
 | Storage | SQLite (`rusqlite`, bundled) for history/bookmarks/downloads; TOML for settings |
 | Serialization | `serde` |
 | Logging | `tracing` + `tracing-subscriber` |
@@ -46,6 +46,8 @@ Do not add a dependency without a clear reason; prefer small, well-maintained cr
 - **No `unwrap()`/`expect()` in non-test code** except for true invariants, each with a comment explaining why.
 - `unsafe` is confined to `platform/` and `engine/`, each block with a `// SAFETY:` comment.
 - Browser chrome is native (Direct2D), not an HTML page inside a second WebView.
+- The main window must **not** have `WS_SYSMENU` (DWM would paint duplicate caption buttons); we own the system menu (ADR 0001).
+- Never hold a `RefCell`/state borrow across a WebView2 call — they can re-enter the window procedure (ADR 0003).
 
 ### Tab lifecycle
 
@@ -82,7 +84,8 @@ Compare against Chrome and Edge on the same machine, same site set, same tab cou
 
 ## Roadmap
 
-- **0.1 Engine Host** ← current: Win32 window, WebView2 init, load a site, back/forward/reload, clean shutdown (no orphan processes)
+- **MVP 0 Foundations** ← current: repo + CI done, Spike A (custom frame) done, Spike C (binding) done; Spike B (memory) + design direction pending
+- **0.1 Engine Host**: Win32 window, WebView2 init, load a site, back/forward/reload, clean shutdown (no orphan processes)
 - 0.2 Native browser UI: custom title bar, toolbar, address/search bar, loading indicator, multiple tabs
 - 0.3 Tab management: lifecycle, sleeping/restoration, session persistence
 - 0.4 Memory optimization: monitor, adaptive policy (Normal / Optimize / Protect), benchmarks

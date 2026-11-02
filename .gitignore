@@ -1,0 +1,6 @@
+/target
+*.pdb
+*.log
+/docs/benchmarks/raw/
+.vs/
+.idea/
