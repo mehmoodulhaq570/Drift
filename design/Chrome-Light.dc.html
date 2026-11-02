@@ -86,12 +86,12 @@ button{font:inherit}
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"accent":{"editor":"color","default":"#5B5BF0","options":["#5B5BF0","#E2552F","#2E8B57"]},"logo":{"editor":"enum","default":"orbit","options":["orbit","sail","wake"]},"$preview":{"width":1280,"height":800}}'>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false},"accent":{"editor":"color","default":"#5B5BF0","options":["#5B5BF0","#E2552F","#2E8B57"]},"logo":{"editor":"enum","default":"wake","options":["orbit","sail","wake"]},"$preview":{"width":1280,"height":800}}'>
 class Component extends DCLogic {
   renderVals() {
     const dark = this.props.dark ?? false;
     const accent = this.props.accent ?? '#5B5BF0';
-    const logo = this.props.logo ?? 'orbit';
+    const logo = this.props.logo ?? 'wake';
     const soft = { '#5B5BF0': ['#ECECFE', '#3D3DC4', 'rgba(142,142,255,0.16)', '#B9B9FF'], '#E2552F': ['#FDECE6', '#B23A18', 'rgba(255,138,101,0.16)', '#FFB49C'], '#2E8B57': ['#E4F3EA', '#1F6B42', 'rgba(92,196,138,0.16)', '#9EDDB9'] }[accent] ?? ['#ECECFE', '#3D3DC4', 'rgba(142,142,255,0.16)', '#B9B9FF'];
     const light = {
       base: '#ECEEF1', tabActive: '#FFFFFF', tabShadow: '0 1px 2px rgba(0,0,0,0.08), 0 0 0 1px rgba(0,0,0,0.04)', tabHover: 'rgba(0,0,0,0.045)',

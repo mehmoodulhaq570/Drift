@@ -1,0 +1,124 @@
+//! The rendering-engine boundary. The rest of Drift talks to [`Engine`] and receives
+//! [`EngineEvent`]s; only `webview2` knows WebView2 exists.
+
+pub mod webview2;
+
+use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+
+use crate::models::{KeyChord, LoadOutcome, Rect, TabId};
+
+/// Operations Drift needs from a rendering engine. All calls happen on the UI thread;
+/// results of asynchronous work arrive later as [`EngineEvent`]s.
+pub trait Engine {
+    /// Starts creating a view for `tab`; completes with `ViewReady` or `ViewFailed`.
+    fn create_view(&mut self, tab: TabId, bounds: Rect) -> Result<(), EngineError>;
+    fn navigate(&mut self, tab: TabId, url: &str) -> Result<(), EngineError>;
+    /// Shows Drift-generated HTML (error pages) without changing the tab's URL.
+    fn show_html(&mut self, tab: TabId, html: &str) -> Result<(), EngineError>;
+    fn go_back(&mut self, tab: TabId) -> Result<(), EngineError>;
+    fn go_forward(&mut self, tab: TabId) -> Result<(), EngineError>;
+    fn reload(&mut self, tab: TabId, bypass_cache: bool) -> Result<(), EngineError>;
+    fn stop(&mut self, tab: TabId) -> Result<(), EngineError>;
+    fn set_bounds(&mut self, tab: TabId, bounds: Rect) -> Result<(), EngineError>;
+    fn focus(&mut self, tab: TabId) -> Result<(), EngineError>;
+    /// Must be called when the host window moves so popups and IME position correctly.
+    fn parent_window_moved(&mut self);
+    /// Closes every view and releases the engine; safe to call more than once.
+    fn close_all(&mut self);
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("the engine is still starting")]
+    NotReady,
+    #[error("no live view for {0:?}")]
+    NoView(TabId),
+    #[error(transparent)]
+    Platform(#[from] windows::core::Error),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngineEvent {
+    Ready,
+    StartFailed(String),
+    ViewReady(TabId),
+    ViewFailed {
+        tab: TabId,
+        message: String,
+    },
+    NavigationStarting {
+        tab: TabId,
+        url: String,
+    },
+    NavigationCompleted {
+        tab: TabId,
+        outcome: LoadOutcome,
+    },
+    SourceChanged {
+        tab: TabId,
+        url: String,
+    },
+    TitleChanged {
+        tab: TabId,
+        title: String,
+    },
+    RendererFailed {
+        tab: TabId,
+        unresponsive: bool,
+    },
+    /// The whole engine process group died; every view is gone.
+    BrowserProcessExited,
+    KeyPressed {
+        tab: TabId,
+        chord: KeyChord,
+    },
+}
+
+/// Queue the engine pushes events into. Engine callbacks never call back into the app
+/// directly (that could re-enter app state mid-update); they enqueue and `notify`, and the
+/// app drains the queue from its message loop.
+#[derive(Clone)]
+pub struct EventSink {
+    queue: Rc<RefCell<VecDeque<EngineEvent>>>,
+    notify: Rc<dyn Fn()>,
+}
+
+impl EventSink {
+    pub fn new(notify: impl Fn() + 'static) -> Self {
+        Self {
+            queue: Rc::default(),
+            notify: Rc::new(notify),
+        }
+    }
+
+    pub fn push(&self, event: EngineEvent) {
+        self.queue.borrow_mut().push_back(event);
+        (self.notify)();
+    }
+
+    pub fn drain(&self) -> Vec<EngineEvent> {
+        self.queue.borrow_mut().drain(..).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn sink_preserves_order_and_notifies_per_event() {
+        let notified = Rc::new(Cell::new(0));
+        let n = notified.clone();
+        let sink = EventSink::new(move || n.set(n.get() + 1));
+        sink.push(EngineEvent::Ready);
+        sink.push(EngineEvent::ViewReady(TabId(1)));
+        assert_eq!(notified.get(), 2);
+        assert_eq!(
+            sink.drain(),
+            vec![EngineEvent::Ready, EngineEvent::ViewReady(TabId(1))]
+        );
+        assert!(sink.drain().is_empty());
+    }
+}

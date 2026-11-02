@@ -26,7 +26,7 @@ Do not add a dependency without a clear reason; prefer small, well-maintained cr
 ## Architecture (layers, top depends on bottom only)
 
 1. **ui/** — window, title bar, tab strip, toolbar, address bar, menus, settings UI
-2. **core/** — commands, events, browser state, navigation/URL resolution, session
+2. **browser/** (not `core`, which clashes with Rust's core crate) — commands, events, browser state, navigation/URL resolution, session
 3. **tabs/** — tab records, lifecycle state machine, restoration
 4. **services/** — history, bookmarks, downloads, permissions, privacy, search, settings
 5. **performance/** — memory monitor, resource policy, suspension/discard decisions
@@ -39,7 +39,7 @@ Do not add a dependency without a clear reason; prefer small, well-maintained cr
 
 - **WebView2 types never leak out of `engine/`.** The rest of the app talks to an `Engine` trait / `TabId`-based API.
   `tabs/` knows "a tab", not "an ICoreWebView2Controller".
-- **UI never manages WebView lifecycle directly.** UI emits a `Command`; core/tabs decide; engine executes.
+- **UI never manages WebView lifecycle directly.** UI emits a `Command`; browser/tabs decide; engine executes.
 - **One shared `ICoreWebView2Environment`** and one user-data folder (`%LOCALAPPDATA%\Drift\User Data`). Never create per-tab environments.
 - **Tab record ≠ live WebView.** A `BrowserTab` can exist with no controller (`NotCreated`, `Discarded`).
 - **UI thread is sacred.** All WebView2 COM calls and callbacks happen on the STA UI thread inside the Win32 message loop. No blocking I/O there; push it to services.
@@ -87,9 +87,9 @@ Compare against Chrome and Edge on the same machine, same site set, same tab cou
 
 ## Roadmap
 
-- **MVP 0 Foundations** ← current: repo + CI, Spikes A/B/C, ADRs 0001–0004 done; design direction v1 (`docs/design/tokens.md`) awaiting owner approval
-- **0.1 Engine Host**: Win32 window, WebView2 init, load a site, back/forward/reload, clean shutdown (no orphan processes)
-- 0.2 Native browser UI: custom title bar, toolbar, address/search bar, loading indicator, multiple tabs
+- **MVP 0 Foundations**: done — Spikes A/B/C, ADRs 0001–0004, design v2 approved (D-Wake logo, Indigo `#5B5BF0`)
+- **0.1 Engine Host**: done (`docs/benchmarks/0.1.md`); multi-monitor DPI test still open
+- **0.2 Native browser UI** ← next: custom title bar, toolbar, address/search bar, loading indicator, multiple tabs
 - 0.3 Tab management: lifecycle, sleeping/restoration, session persistence
 - 0.4 Memory optimization: monitor, adaptive policy (Normal / Optimize / Protect), benchmarks
 - 0.5 Services: bookmarks, history, downloads, privacy, permissions, cookies

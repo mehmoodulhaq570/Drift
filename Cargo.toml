@@ -8,6 +8,7 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 webview2-com = "0.39"
@@ -23,6 +24,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Controls",

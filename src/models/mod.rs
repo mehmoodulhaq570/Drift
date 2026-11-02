@@ -1,0 +1,11 @@
+//! Plain data types shared across layers. Nothing here touches Windows or WebView2.
+
+mod geometry;
+mod ids;
+mod keys;
+mod navigation;
+
+pub use geometry::Rect;
+pub use ids::TabId;
+pub use keys::{KeyChord, KeyDisposition};
+pub use navigation::{LoadOutcome, NavError};

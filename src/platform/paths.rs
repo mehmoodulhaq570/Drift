@@ -1,0 +1,42 @@
+use std::{io, path::PathBuf};
+
+/// Where Drift keeps its data: `%LOCALAPPDATA%\Drift`.
+#[derive(Clone, Debug)]
+pub struct DriftPaths {
+    /// WebView2 user data folder (cookies, cache, site storage).
+    pub user_data: PathBuf,
+    pub logs: PathBuf,
+}
+
+impl DriftPaths {
+    pub fn from_env() -> Self {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        Self::under(base.join("Drift"))
+    }
+
+    fn under(root: PathBuf) -> Self {
+        Self {
+            user_data: root.join("User Data"),
+            logs: root.join("logs"),
+        }
+    }
+
+    pub fn create_dirs(&self) -> io::Result<()> {
+        std::fs::create_dir_all(&self.user_data)?;
+        std::fs::create_dir_all(&self.logs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_under_root() {
+        let p = DriftPaths::under(PathBuf::from(r"C:\Data\Drift"));
+        assert_eq!(p.user_data, PathBuf::from(r"C:\Data\Drift\User Data"));
+        assert_eq!(p.logs, PathBuf::from(r"C:\Data\Drift\logs"));
+    }
+}

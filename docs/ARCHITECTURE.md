@@ -64,7 +64,7 @@ flowchart TB
     User((User))
     subgraph Drift["drift.exe (Rust, UI thread = STA + message loop)"]
         UI["Presentation<br/>ui/"]
-        Core["Application core<br/>core/ + tabs/"]
+        Core["Application core<br/>browser/ + tabs/"]
         Perf["Resource management<br/>performance/"]
         Svc["Browser services<br/>services/"]
         Eng["Engine adapter<br/>engine/"]
@@ -103,14 +103,14 @@ Dependencies point **downward only**. A lower layer never imports a higher one.
 | # | Layer | Folder(s) | Responsibility | May depend on |
 |---|---|---|---|---|
 | 1 | Presentation | `ui/` | Draw chrome, capture input, render state | core, models, platform |
-| 2 | Application core | `core/`, `tabs/` | Commands, events, state, navigation, tab records, session | services, performance, engine (via trait), models |
+| 2 | Application core | `browser/`, `tabs/` | Commands, events, state, navigation, tab records, session | services, performance, engine (via trait), models |
 | 3 | Browser services | `services/` | History, bookmarks, downloads, permissions, privacy, search, settings | storage, models |
 | 4 | Resource management | `performance/` | Memory monitoring, policy decisions | platform, models |
 | 5 | Engine integration | `engine/` | WebView2 environment, controllers, events, lifecycle | platform, models |
 | 6 | Platform | `platform/`, `storage/` | Win32, DPI, paths, SQLite, config files | models |
 | — | Shared types | `models/` | Plain data types: `TabId`, `Url`, `TabLifecycle`, … | nothing |
 
-**Key rule:** `core/` and `tabs/` talk to the engine through the `Engine` trait (§7.2), never through WebView2 types.
+**Key rule:** `browser/` and `tabs/` talk to the engine through the `Engine` trait (§7.2), never through WebView2 types.
 This lets us unit-test the core with a `FakeEngine` and keeps the door open for a different engine binding.
 
 ---
@@ -141,7 +141,7 @@ drift-browser/
    │  ├─ ids.rs                 TabId, WindowId, DownloadId (newtype u64)
    │  ├─ tab.rs                 BrowserTab, TabLifecycle
    │  └─ url.rs                 Validated URL wrapper
-   ├─ core/
+   ├─ browser/                  (named browser, not core: `core` clashes with the Rust core library)
    │  ├─ commands.rs            Command enum
    │  ├─ events.rs              AppEvent enum
    │  ├─ state.rs               BrowserState (windows, tabs, active tab)
@@ -275,10 +275,10 @@ pub enum AppEvent {
 ```mermaid
 sequenceDiagram
     participant UI as ui/tab_strip
-    participant D as core/dispatcher
+    participant D as browser/dispatcher
     participant TM as tabs/manager
     participant E as engine (trait)
-    participant S as core/state
+    participant S as browser/state
     UI->>D: Command::NewTab { url: None }
     D->>TM: create_record()
     TM->>S: insert BrowserTab (NotCreated)
@@ -304,7 +304,7 @@ pub struct BrowserState {
 }
 ```
 
-### 6.5 Omnibox resolution (`core/navigation.rs`)
+### 6.5 Omnibox resolution (`browser/navigation.rs`)
 
 Pure function: `resolve(input: &str, search: &SearchEngine) -> Resolved`.
 
@@ -526,17 +526,17 @@ Settings → Performance: sleep timer, "never sleep these sites" list, memory sa
 - **DPI:** Per-Monitor V2 manifest; all layout in DIPs, scaled on `WM_DPICHANGED`.
 - **Accessibility:** UI Automation providers for tab strip and toolbar buttons (MVP 0.5+); keyboard reachable from 0.2.
 
-### 10.2 Layout
+### 10.2 Layout (design v2, approved)
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ [◉] [Tab 1 ×] [Tab 2 ×] [Tab 3 ×] [+]         (drag area)  ─  ▢  ✕ │  Title bar + tabs  40 dip
-├──────────────────────────────────────────────────────────────────────┤
-│ ←  →  ⟳   [🔒 example.com/path                         ☆ ]   ⬇  ⋯   │  Toolbar           44 dip
-├──────────────────────────────────────────────────────────────────────┤  Progress bar 2 dip (overlay)
-│                                                                      │
-│                       WebView2 content                               │
-│                                                                      │
+│ [D] (Tab 1 ×)( Tab 2 ×)( Tab 3 ☾) +          (drag area)    ─  ▢  ✕ │  Title bar + tab pills  44 dip
+│ ←  →  ⟳        ( [🔒 example.com] /path                ☆ )  (☾ 2) ⬇ ⋯ │  Toolbar                48 dip
+│ ╭──────────────────────────────────────────────────────────────────╮ │  ← progress bar on card top edge
+│ │                                                                  │ │
+│ │                 WebView2 content (floating page card)            │ │
+│ │                                                                  │ │
+│ ╰──────────────────────────────────────────────────────────────────╯ │  8 dip inset left/right/bottom
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -544,13 +544,14 @@ Settings → Performance: sleep timer, "never sleep these sites" list, memory sa
 
 | Token group | Values |
 |---|---|
+| Brand | D-Wake monogram · Drift Indigo `#5B5BF0` (dark `#8E8EFF`) |
 | Typeface | Segoe UI Variable (Text for UI, Display for headings); fallback Segoe UI |
-| Type scale | 12 caption · 13 tab/body · 14 address bar · 20 page title |
-| Spacing | 4-dip grid: 4, 8, 12, 16, 24, 32 |
-| Radius | 4 (buttons) · 8 (tabs, address bar) · 12 (menus, flyouts) |
-| Motion | 120 ms hover/press · 200 ms tab open/close · ease-out cubic; respects "Animation effects off" |
-| Color | Semantic tokens: `surface.base`, `surface.raised`, `surface.tab.active`, `text.primary`, `text.secondary`, `accent`, `border.subtle`, `state.hover`, `state.pressed`, `danger`; light + dark sets; accent follows Windows accent colour by default |
-| Icons | 16 dip outline glyphs, 1.5 px stroke, authored as SVG, rendered as D2D geometry |
+| Type scale | 11 caption · 12 tab · 13 chip · 14 address · 30 display |
+| Spacing | 4-dip grid: 4, 8, 12, 16, 20, 24, 32, 40 |
+| Radius | 10 (tabs, buttons) · 12 (page card, flyouts) · 18 (address pill) |
+| Motion | 83 ms hover/press · 167 ms tab open/close · 250 ms reorder; respects "Animation effects off" |
+| Signature | Floating page card on Mica · site chip in address bar · "N sleeping" memory pill |
+| Icons | 16 dip outline glyphs, 1.6 dip stroke, authored as SVG, rendered as D2D geometry |
 
 ### 10.4 Components
 
@@ -786,13 +787,13 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 **Modules introduced:** `main`, `app/`, `platform/{window,dpi,paths,runtime_check}`, `engine/` (trait + webview2 impl), `core/{commands,navigation}`, `models/`.
 
 **Acceptance criteria**
-- [ ] Loads https://example.com, a YouTube video, Google Docs and a heavy news site correctly.
-- [ ] Back/forward/reload/stop work via shortcuts.
-- [ ] Moving the window between 100 % and 200 % DPI monitors keeps content crisp and correctly sized.
-- [ ] Killing a renderer from Task Manager shows the error page; Reload recovers.
-- [ ] After closing Drift, `scripts/check-orphans.ps1` reports zero leftover WebView2 processes (10 consecutive runs).
-- [ ] Baseline numbers recorded: cold/warm startup, idle RAM.
-- [ ] Omnibox resolver unit tests pass.
+- [x] Loads https://example.com, a YouTube video, Google Docs and a heavy news site correctly.
+- [x] Back/forward/reload/stop work via shortcuts.
+- [ ] Moving the window between 100 % and 200 % DPI monitors keeps content crisp and correctly sized. *(not yet tested — single monitor)*
+- [x] Killing a renderer from Task Manager shows the error page; Reload recovers.
+- [x] After closing Drift, `scripts/check-orphans.ps1` reports zero leftover WebView2 processes (10 consecutive runs).
+- [x] Baseline numbers recorded: warm startup, idle RAM (`docs/benchmarks/0.1.md`; true cold start pending).
+- [x] Omnibox resolver unit tests pass.
 
 **Out of scope:** tabs, custom chrome, settings, persistence.
 
@@ -814,7 +815,7 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 - Local new-tab page (clock-free, minimal: search box + top sites placeholder).
 - Keyboard shortcuts: Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9, Ctrl+L, F11 fullscreen.
 - Settings file (`settings.toml`) with defaults: search engine, theme override, homepage.
-- Command/event dispatcher in `core/` — UI is fully command-driven.
+- Command/event dispatcher in `browser/` — UI is fully command-driven.
 
 **Acceptance criteria**
 - [ ] Visual review against approved mockups in light and dark mode (pixel deviation ≤ 1 dip on key metrics).
