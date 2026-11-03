@@ -27,6 +27,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   Ctrl+9, F11, Alt+F (menu).
 - `window.open` and `target=_blank` open as a tab next to the opener and keep `window.opener`.
 - Full screen (F11), also entered and left by pages (e.g. video full screen).
+- Keyboard focus in the toolbar: Tab / Shift+Tab move between the page, back, forward, reload, the
+  address field and the menu (with a focus ring); Enter or Space activates.
+- Command/event dispatcher (`browser/dispatcher.rs`) between the UI and the engine, with 15 tests on a
+  fake engine.
 - Decisions recorded in [ADR 0006](docs/adr/0006-chrome-hosting.md); measurements in
   [docs/benchmarks/0.2.md](docs/benchmarks/0.2.md).
 
@@ -37,8 +41,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - The default start page is the new-tab page instead of Google.
-- Window shown is 18 ms later than in 0.1 and `drift.exe` uses about 10 MB more (Direct2D chrome);
-  the first page loads about 12 % sooner.
+- Startup builds the chrome after the window is shown (the engine still starts first): window shown
+  is 13 % sooner than 0.1 under the same conditions. `drift.exe` uses about 10 MB more (Direct2D chrome).
 - Resource modes — **Performance**, **Balanced (default)**, **Memory Saver** — stored in
   `%LOCALAPPDATA%\Drift\settings.toml` and created with defaults on first run ([ADR 0005](docs/adr/0005-resource-modes.md)).
 - Memory monitor: samples memory load, commit charge and Windows' low-memory signal every 5 seconds.

@@ -12,9 +12,9 @@ use webview2_com::{
     ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, HistoryChangedEventHandler,
-    Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler,
+    Microsoft::Web::WebView2::Win32::*, MoveFocusRequestedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
 };
 use windows::{
     Win32::Foundation::{E_POINTER, HWND, RECT},
@@ -269,6 +269,18 @@ impl Engine for WebView2Engine {
             view.controller
                 .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
         }
+        Ok(())
+    }
+
+    fn focus_from(&mut self, tab: TabId, forward: bool) -> std::result::Result<(), EngineError> {
+        let view = self.view(tab)?;
+        let reason = if forward {
+            COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT
+        } else {
+            COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS
+        };
+        // SAFETY: UI-thread call on a live controller.
+        unsafe { view.controller.MoveFocus(reason)? };
         Ok(())
     }
 
@@ -566,6 +578,25 @@ fn attach(
                         other => tracing::warn!(kind = other.0, "helper process failed"),
                     }
                 }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let s = sink.clone();
+        controller.add_MoveFocusRequested(
+            &MoveFocusRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut reason = COREWEBVIEW2_MOVE_FOCUS_REASON::default();
+                args.Reason(&mut reason)?;
+                let forward = match reason {
+                    COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT => true,
+                    COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS => false,
+                    _ => return Ok(()),
+                };
+                // Drift moves focus into its toolbar instead of the default (the parent window).
+                args.SetHandled(true)?;
+                s.push(EngineEvent::FocusLeavingPage { tab, forward });
                 Ok(())
             })),
             &mut token,

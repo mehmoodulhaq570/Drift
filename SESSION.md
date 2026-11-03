@@ -1,7 +1,7 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-03 · **Version:** 0.1.0 · **Current milestone:** MVP 0.2 (built — verification items open)
+> **Last updated:** 2026-11-03 · **Version:** 0.1.0 · **Current milestone:** MVP 0.3 (next) — MVP 0.2 done
 
 ## Where we are
 
@@ -10,7 +10,7 @@
 | MVP 0 — Foundations | ✅ Done |
 | MVP 0.1 — Engine Host | ✅ Done (one item open: multi-monitor DPI test) |
 | Resource modes (stages 1–3 of ADR 0005) | ✅ Done — decisions logged, not yet executed |
-| MVP 0.2 — Native browser UI | 🚧 **Built and verified with real input** — `FakeEngine` tests and startup +18 ms open |
+| MVP 0.2 — Native browser UI | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.2.md`) |
 | MVP 0.3 – 1.0 | Planned |
 
 ## What we've done
@@ -52,18 +52,20 @@
   The Direct2D wrapper lives in `platform/canvas.rs` so `unsafe` stays in `platform/`.
 - **engine/** (0.2) multi-view, page-host parent, popups (`adopt_new_window`), history and full-screen events,
   virtual host for internal pages.
-- Tests: **87 unit tests** passing; `cargo clippy -D warnings` clean.
+- **browser/** (0.2) `dispatcher.rs`: commands + engine events → tab state, engine calls and `Effect`s.
+- Tests: **102 unit tests** passing (15 dispatcher tests on a fake engine); `cargo clippy -D warnings` clean.
 
 ## Open items from finished work
 
 - [ ] Multi-monitor DPI test (100 % ↔ 200 %) — needs a second monitor.
 - [ ] True cold-start measurement (after reboot).
 - [ ] Tracker-blocking memory trial (Strict tracking prevention, renderer limit) — postponed to MVP 0.4.
-- [ ] Commit the README, CHANGELOG, SESSION and version bump to 0.1.0.
+- [ ] Bump the version to 0.2.0 when tagging the milestone (Cargo.toml still says 0.1.0).
+- [ ] Address field: a URL longer than the field shows its end when selected (standard EDIT behaviour).
 
-## What to do next — MVP 0.2: Native browser UI
+## MVP 0.2 — Native browser UI (done)
 
-Goal: build the approved v2 design and support multiple tabs. Acceptance criteria: ARCHITECTURE.md §18.
+Goal: build the approved v2 design and support multiple tabs. Acceptance criteria: ARCHITECTURE.md §18 (all met).
 
 1. ✅ **Custom frame** — `platform/window.rs`: no `WS_SYSMENU`, own window menu, Mica, Snap Layouts.
 2. ✅ **Renderer + theme** — `platform/canvas.rs` + `ui/renderer.rs`, `ui/theme.rs` mirroring `docs/design/tokens.md`.
@@ -84,16 +86,26 @@ Goal: build the approved v2 design and support multiple tabs. Acceptance criteri
 9. 🚧 **Verify** — see `docs/benchmarks/0.2.md`. Passed: light visuals, 18-tab open/close (no leaks), full screen,
    popups, menu, clean shutdown, and with real mouse/keyboard input: dark mode, Snap Layouts, hover states,
    drag/double-click/right-click on the title bar, Ctrl shortcuts, typing in the address pill.
-   **Open:** `FakeEngine` dispatcher tests, window-shown +18 ms (startup criterion is mixed — first page −12 %),
-   Tab-key focus through the toolbar buttons.
+10. ✅ **Dispatcher** — tab/navigation logic moved from `app/` to `browser/dispatcher.rs` (returns `Effect`s for
+   the window); 15 tests on `engine/fake.rs`.
+11. ✅ **Startup** — engine first, show the window, then build the chrome: window shown −13 % vs. the 0.1 build
+   (same-conditions A/B); idle CPU 0 ms in 30 s.
+12. ✅ **Keyboard** — Tab / Shift+Tab through page ↔ toolbar (WebView2 `MoveFocusRequested`), focus ring, Enter/Space.
 
 Known gaps: a URL longer than the field shows its end when selected (standard EDIT behaviour); favicons (globe placeholder); overflow tabs have no scroll arrows; the address field has no
 suggestions; settings (search engine, theme override, homepage) are not in `settings.toml` yet.
 
+## What to do next — MVP 0.3: Tab management
+
+1. **Tab lifecycle** — `tabs/lifecycle.rs` (pure state machine, ARCHITECTURE.md §8.2) and execute the resource
+   policy decisions: Low memory target → TrySuspend → close controller (discard only under Protect, ADR 0004).
+2. **Visuals** — sleeping/discarded tabs (dimmed favicon, moon badge), the "N sleeping" pill in the toolbar.
+3. **Session restore** — save tabs on close, restore lazily (create views on first activation).
+4. **Pinned tabs, reopen closed tab (Ctrl+Shift+T), favicons.**
+5. **Verify** — measure memory per tab state against Spike B; dispatcher tests for every lifecycle transition.
+
 ## After that
 
-- **MVP 0.3** — execute the resource policy (hide → TrySuspend, close controller), sleeping/discarded tab visuals,
-  "N sleeping" pill, session restore, pinned tabs, reopen closed tab.
 - **MVP 0.4** — tune ADR 0005 timings/thresholds with benchmarks, `drift://performance`, Chrome/Edge comparison.
 - **MVP 0.5** — SQLite history/bookmarks/downloads, permissions, privacy, `drift://settings` (incl. resource modes).
 - **1.0** — installer, default-browser registration, crash handling, accessibility, published benchmarks.

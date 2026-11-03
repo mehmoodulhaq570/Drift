@@ -1,0 +1,152 @@
+//! A fake [`Engine`] for dispatcher tests: records every call and lets the test decide when the
+//! engine is ready and which operations fail.
+
+use std::{cell::RefCell, rc::Rc};
+
+use super::{Engine, EngineError, NewWindowRequest};
+use crate::models::{Rect, TabId};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    CreateView(TabId),
+    AdoptNewWindow(NewWindowRequest, TabId),
+    DestroyView(TabId),
+    SetVisible(TabId, bool),
+    Navigate(TabId, String),
+    ShowHtml(TabId),
+    GoBack(TabId),
+    GoForward(TabId),
+    Reload(TabId, bool),
+    Stop(TabId),
+    SetBounds(TabId, Rect),
+    Focus(TabId),
+    FocusFrom(TabId, bool),
+    CloseAll,
+}
+
+#[derive(Default)]
+struct State {
+    calls: Vec<Call>,
+    /// `create_view` / `adopt_new_window` fail with `NotReady` until set.
+    ready: bool,
+    fail_adopt: bool,
+}
+
+/// Cheap handle shared between the test and the engine it handed to the dispatcher.
+#[derive(Clone, Default)]
+pub struct FakeEngine(Rc<RefCell<State>>);
+
+impl FakeEngine {
+    pub fn ready() -> Self {
+        let engine = Self::default();
+        engine.set_ready(true);
+        engine
+    }
+
+    pub fn set_ready(&self, ready: bool) {
+        self.0.borrow_mut().ready = ready;
+    }
+
+    pub fn fail_adopt(&self) {
+        self.0.borrow_mut().fail_adopt = true;
+    }
+
+    /// Calls recorded since the last `take_calls`.
+    pub fn take_calls(&self) -> Vec<Call> {
+        std::mem::take(&mut self.0.borrow_mut().calls)
+    }
+
+    fn record(&self, call: Call) {
+        self.0.borrow_mut().calls.push(call);
+    }
+
+    fn check_ready(&self) -> Result<(), EngineError> {
+        if self.0.borrow().ready {
+            Ok(())
+        } else {
+            Err(EngineError::NotReady)
+        }
+    }
+}
+
+impl Engine for FakeEngine {
+    fn create_view(&mut self, tab: TabId, _bounds: Rect) -> Result<(), EngineError> {
+        self.check_ready()?;
+        self.record(Call::CreateView(tab));
+        Ok(())
+    }
+
+    fn adopt_new_window(
+        &mut self,
+        request: NewWindowRequest,
+        tab: TabId,
+        _bounds: Rect,
+    ) -> Result<(), EngineError> {
+        self.check_ready()?;
+        if self.0.borrow().fail_adopt {
+            return Err(EngineError::UnknownRequest);
+        }
+        self.record(Call::AdoptNewWindow(request, tab));
+        Ok(())
+    }
+
+    fn destroy_view(&mut self, tab: TabId) {
+        self.record(Call::DestroyView(tab));
+    }
+
+    fn set_visible(&mut self, tab: TabId, visible: bool) -> Result<(), EngineError> {
+        self.record(Call::SetVisible(tab, visible));
+        Ok(())
+    }
+
+    fn navigate(&mut self, tab: TabId, url: &str) -> Result<(), EngineError> {
+        self.record(Call::Navigate(tab, url.to_owned()));
+        Ok(())
+    }
+
+    fn show_html(&mut self, tab: TabId, _html: &str) -> Result<(), EngineError> {
+        self.record(Call::ShowHtml(tab));
+        Ok(())
+    }
+
+    fn go_back(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::GoBack(tab));
+        Ok(())
+    }
+
+    fn go_forward(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::GoForward(tab));
+        Ok(())
+    }
+
+    fn reload(&mut self, tab: TabId, bypass_cache: bool) -> Result<(), EngineError> {
+        self.record(Call::Reload(tab, bypass_cache));
+        Ok(())
+    }
+
+    fn stop(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::Stop(tab));
+        Ok(())
+    }
+
+    fn set_bounds(&mut self, tab: TabId, bounds: Rect) -> Result<(), EngineError> {
+        self.record(Call::SetBounds(tab, bounds));
+        Ok(())
+    }
+
+    fn focus(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::Focus(tab));
+        Ok(())
+    }
+
+    fn focus_from(&mut self, tab: TabId, forward: bool) -> Result<(), EngineError> {
+        self.record(Call::FocusFrom(tab, forward));
+        Ok(())
+    }
+
+    fn parent_window_moved(&mut self) {}
+
+    fn close_all(&mut self) {
+        self.record(Call::CloseAll);
+    }
+}

@@ -57,6 +57,8 @@ pub struct ChromeState<'a> {
     pub active: Option<TabId>,
     pub hover: Option<ChromeHit>,
     pub pressed: Option<ChromeHit>,
+    /// Toolbar control with keyboard focus; drawn with a focus ring.
+    pub key_focus: Option<ChromeHit>,
     pub window_active: bool,
     pub maximized: bool,
     pub dark: bool,
@@ -317,6 +319,11 @@ impl Ctx<'_> {
                 self.p.text_disabled.faded(self.dim)
             };
             icons::draw(self.f, icon, rect.centered_square(size::GLYPH), color);
+            if self.state.key_focus == Some(target) {
+                // Keyboard focus ring: 2 dip accent, just outside the button.
+                self.f
+                    .stroke_rounded(rect.inset(-1.0), radius::BUTTON + 1.0, 2.0, self.p.accent);
+            }
         }
         self.address_pill(layout);
     }

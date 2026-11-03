@@ -23,7 +23,9 @@ use windows::{
         UI::{
             Controls::MARGINS,
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
-            Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
+            Input::KeyboardAndMouse::{
+                GetFocus, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -363,6 +365,17 @@ pub fn screen_to_client(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
     // SAFETY: pt is a valid in/out pointer.
     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
     (pt.x, pt.y)
+}
+
+/// Gives the window keyboard focus.
+pub fn focus(hwnd: HWND) {
+    // SAFETY: hwnd is a window owned by this thread.
+    let _ = unsafe { SetFocus(Some(hwnd)) };
+}
+
+pub fn has_focus(hwnd: HWND) -> bool {
+    // SAFETY: GetFocus has no preconditions.
+    unsafe { GetFocus() == hwnd }
 }
 
 /// The cursor position in client coordinates.

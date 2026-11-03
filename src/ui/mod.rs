@@ -3,7 +3,6 @@
 
 pub mod address_bar;
 pub mod chrome;
-pub mod error_page;
 pub mod icons;
 pub mod layout;
 pub mod new_tab_page;

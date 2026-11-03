@@ -39,6 +39,6 @@ problems that the spikes didn't cover:
   Visual hosting (DirectComposition) would give smooth corners but is a larger change; revisit only if
   the aliasing is noticeable.
 - The progress bar cannot be drawn over a child window, so it sits on the 2 dip just above the card edge.
-- Measured cost (`docs/benchmarks/0.2.md`): window shown +18 ms, `drift.exe` +10 MB private working set;
-  first page loads sooner than in 0.1.
+- Measured cost (`docs/benchmarks/0.2.md`): `drift.exe` +10 MB private working set. Startup is not slower
+  than 0.1 once the chrome is built after `ShowWindow` (engine first, then show, then chrome).
 - Verified: a page writing into its `window.open('')` window works, and `w.opener === window` is true.

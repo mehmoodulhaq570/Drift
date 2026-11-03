@@ -1,6 +1,8 @@
 //! The rendering-engine boundary. The rest of Drift talks to [`Engine`] and receives
 //! [`EngineEvent`]s; only `webview2` knows WebView2 exists.
 
+#[cfg(test)]
+pub mod fake;
 pub mod webview2;
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
@@ -33,6 +35,9 @@ pub trait Engine {
     fn stop(&mut self, tab: TabId) -> Result<(), EngineError>;
     fn set_bounds(&mut self, tab: TabId, bounds: Rect) -> Result<(), EngineError>;
     fn focus(&mut self, tab: TabId) -> Result<(), EngineError>;
+    /// Moves keyboard focus into the page as if tabbing in: to its first focusable element when
+    /// `forward`, else to its last (Shift+Tab from the toolbar).
+    fn focus_from(&mut self, tab: TabId, forward: bool) -> Result<(), EngineError>;
     /// Must be called when the host window moves so popups and IME position correctly.
     fn parent_window_moved(&mut self);
     /// Closes every view and releases the engine; safe to call more than once.
@@ -102,6 +107,11 @@ pub enum EngineEvent {
     RendererFailed {
         tab: TabId,
         unresponsive: bool,
+    },
+    /// Tab / Shift+Tab moved focus out of the page; the chrome should take it (`forward` = Tab).
+    FocusLeavingPage {
+        tab: TabId,
+        forward: bool,
     },
     /// The whole engine process group died; every view is gone.
     BrowserProcessExited,

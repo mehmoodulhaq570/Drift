@@ -24,8 +24,9 @@ use crate::{
 pub const WM_APP_ENGINE_EVENTS: u32 = WM_APP + 1;
 /// Posted by the app: "there are queued window actions" (see [`WindowAction`]).
 pub const WM_APP_WINDOW_ACTIONS: u32 = WM_APP + 2;
-/// Posted when the address field gains or loses focus; handled once the app is free.
-const WM_APP_ADDRESS_FOCUS: u32 = WM_APP + 3;
+/// Posted when the address field or the main window gains or loses focus; handled once the
+/// app is free (focus changes arrive from inside `SetFocus`, mid-update).
+const WM_APP_FOCUS_CHANGED: u32 = WM_APP + 3;
 
 /// Resource-management sampling tick. Reading system memory takes microseconds, so it runs on
 /// the UI thread, where WebView2 process metrics must be read anyway.
@@ -48,20 +49,26 @@ pub fn run(paths: DriftPaths, started: Instant, initial_url: String) -> Result<(
     platform::enable_per_monitor_dpi();
     let _com = ComApartment::init_ui_thread()?;
     let hwnd = platform::window::create_main_window(w!("DriftMainWindow"), "Drift", Some(wndproc))?;
-    let app = match App::new(hwnd, paths, started, initial_url) {
-        Ok(app) => app,
-        Err(e) => {
-            platform::window::destroy(hwnd);
-            return Err(e);
-        }
-    };
-    APP.with(|cell| *cell.borrow_mut() = Some(app));
-    // Re-run WM_NCCALCSIZE now that the app exists so the custom frame takes effect.
+    tracing::debug!(
+        ms = started.elapsed().as_millis(),
+        "startup: window created"
+    );
+    let startup = App::start(hwnd, &paths, started).inspect_err(|_| {
+        platform::window::destroy(hwnd);
+    })?;
+    // Re-run WM_NCCALCSIZE so the custom frame takes effect, then show the window right away:
+    // the chrome is built while the window appears and paints from the message loop below.
     platform::window::frame_changed(hwnd);
-    with_app(App::layout);
     platform::window::show(hwnd);
     info!(ms = started.elapsed().as_millis(), "window shown");
+    let app = App::new(hwnd, paths, started, initial_url, startup).inspect_err(|_| {
+        platform::window::destroy(hwnd);
+    })?;
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+    with_app(App::layout);
+    platform::window::invalidate(hwnd, None);
     with_app(App::on_shown);
+    tracing::debug!(ms = started.elapsed().as_millis(), "startup: chrome ready");
     platform::window::start_timer(hwnd, RESOURCE_TIMER_ID, RESOURCE_TICK_MS);
 
     let mut msg = MSG::default();
@@ -174,12 +181,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             // Address field focus changes arrive mid-update (from SetFocus); handle them later.
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if code == EN_SETFOCUS || code == EN_KILLFOCUS {
-                platform::window::post(hwnd, WM_APP_ADDRESS_FOCUS);
+                platform::window::post(hwnd, WM_APP_FOCUS_CHANGED);
             }
             LRESULT(0)
         }
-        WM_APP_ADDRESS_FOCUS => {
-            with_app(App::sync_editing);
+        WM_APP_FOCUS_CHANGED => {
+            with_app(App::sync_focus);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            platform::window::post(hwnd, WM_APP_FOCUS_CHANGED);
             LRESULT(0)
         }
         WM_SETCURSOR
