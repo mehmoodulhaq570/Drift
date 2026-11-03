@@ -10,7 +10,7 @@
 | MVP 0 — Foundations | ✅ Done |
 | MVP 0.1 — Engine Host | ✅ Done (one item open: multi-monitor DPI test) |
 | Resource modes (stages 1–3 of ADR 0005) | ✅ Done — decisions logged, not yet executed |
-| MVP 0.2 — Native browser UI | 🚧 **Built** — all features in; dark mode, Snap Layouts, `FakeEngine` tests open |
+| MVP 0.2 — Native browser UI | 🚧 **Built and verified with real input** — `FakeEngine` tests and startup +18 ms open |
 | MVP 0.3 – 1.0 | Planned |
 
 ## What we've done
@@ -82,10 +82,12 @@ Goal: build the approved v2 design and support multiple tabs. Acceptance criteri
 8. ✅ **Shortcuts + popups** — tab shortcuts, F11 / page full screen; popups adopted via deferred
    `NewWindowRequested` + `SetNewWindow` (verified `window.opener` works).
 9. 🚧 **Verify** — see `docs/benchmarks/0.2.md`. Passed: light visuals, 18-tab open/close (no leaks), full screen,
-   popups, menu, clean shutdown. **Open:** dark-mode review, Snap Layouts hover, Ctrl shortcuts with real keys,
-   `FakeEngine` dispatcher tests, window-shown +18 ms (startup criterion is mixed — first page −12 %).
+   popups, menu, clean shutdown, and with real mouse/keyboard input: dark mode, Snap Layouts, hover states,
+   drag/double-click/right-click on the title bar, Ctrl shortcuts, typing in the address pill.
+   **Open:** `FakeEngine` dispatcher tests, window-shown +18 ms (startup criterion is mixed — first page −12 %),
+   Tab-key focus through the toolbar buttons.
 
-Known gaps: favicons (globe placeholder); overflow tabs have no scroll arrows; the address field has no
+Known gaps: a URL longer than the field shows its end when selected (standard EDIT behaviour); favicons (globe placeholder); overflow tabs have no scroll arrows; the address field has no
 suggestions; settings (search engine, theme override, homepage) are not in `settings.toml` yet.
 
 ## After that
@@ -106,4 +108,5 @@ cargo run                                                 # current browser (0.2
 Read first: `.claude/CLAUDE.md` → `docs/ARCHITECTURE.md` §10 and §18 → `docs/design/tokens.md`.
 Testing on the owner's PC: send input with posted window messages and capture with `PrintWindow`
 (never steal focus or screenshot other apps). Posted key messages can't carry Ctrl/Shift state
-(`GetKeyState`), so Ctrl shortcuts are covered by unit tests and need a manual check.
+(`GetKeyState`); when the owner asks for real-input tests, use `SendInput`/`keybd_event` with Drift in front and
+capture only Drift's own window area.

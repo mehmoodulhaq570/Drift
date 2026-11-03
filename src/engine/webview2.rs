@@ -477,7 +477,13 @@ fn attach(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let url = take_string(|p| args.Uri(p))?;
-                    s.push(EngineEvent::NavigationStarting { tab, url });
+                    let mut navigation = 0u64;
+                    args.NavigationId(&mut navigation)?;
+                    s.push(EngineEvent::NavigationStarting {
+                        tab,
+                        navigation,
+                        url,
+                    });
                 }
                 Ok(())
             })),
@@ -490,14 +496,21 @@ fn attach(
                 if let Some(args) = args {
                     let mut ok = BOOL::default();
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                    let mut navigation = 0u64;
                     args.IsSuccess(&mut ok)?;
                     args.WebErrorStatus(&mut status)?;
+                    args.NavigationId(&mut navigation)?;
                     let outcome = if ok.as_bool() {
                         LoadOutcome::Success
                     } else {
+                        tracing::debug!(?tab, status = status.0, "navigation failed in WebView2");
                         outcome_for(status)
                     };
-                    s.push(EngineEvent::NavigationCompleted { tab, outcome });
+                    s.push(EngineEvent::NavigationCompleted {
+                        tab,
+                        navigation,
+                        outcome,
+                    });
                 }
                 Ok(())
             })),

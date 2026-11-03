@@ -12,7 +12,7 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL},
+            Controls::{EM_SCROLLCARET, EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL},
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::*,
         },
@@ -187,7 +187,12 @@ impl AddressBar {
         // SAFETY: hwnd is our child control.
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
-            SendMessageW(self.hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            // Select all with the caret at the start (anchor = end), so the field scrolls to show
+            // the beginning of the URL rather than keeping a stale scroll position.
+            SendMessageW(self.hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+            SendMessageW(self.hwnd, EM_SCROLLCARET, None, None);
+            let len = GetWindowTextLengthW(self.hwnd).max(0) as usize;
+            SendMessageW(self.hwnd, EM_SETSEL, Some(WPARAM(len)), Some(LPARAM(0)));
         }
     }
 }

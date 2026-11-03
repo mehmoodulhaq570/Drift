@@ -30,6 +30,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Decisions recorded in [ADR 0006](docs/adr/0006-chrome-hosting.md); measurements in
   [docs/benchmarks/0.2.md](docs/benchmarks/0.2.md).
 
+### Fixed
+- A superseded navigation finishing late no longer ends the current load or shows an error page over it
+  (navigations are matched by WebView2's navigation id).
+- The address field no longer keeps a stale horizontal scroll (placeholder and URL appeared right-aligned).
+
 ### Changed
 - The default start page is the new-tab page instead of Google.
 - Window shown is 18 ms later than in 0.1 and `drift.exe` uses about 10 MB more (Direct2D chrome);

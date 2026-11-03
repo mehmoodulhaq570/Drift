@@ -708,13 +708,18 @@ impl App {
             }
             EngineEvent::ViewReady(tab) => self.on_view_ready(tab),
             EngineEvent::ViewFailed { tab, message } => self.on_view_failed(tab, &message),
-            EngineEvent::NavigationStarting { tab, url } => {
+            EngineEvent::NavigationStarting {
+                tab,
+                navigation,
+                url,
+            } => {
                 let Some(t) = self.tabs.get_mut(tab) else {
                     return;
                 };
                 if std::mem::take(&mut t.expect_error_page) {
                     return;
                 }
+                t.navigation = Some(navigation);
                 t.showing_error = false;
                 t.loading = true;
                 t.load_started = Some(Instant::now());
@@ -722,10 +727,21 @@ impl App {
                 t.url = url;
                 self.on_tab_changed(tab);
             }
-            EngineEvent::NavigationCompleted { tab, outcome } => {
+            EngineEvent::NavigationCompleted {
+                tab,
+                navigation,
+                outcome,
+            } => {
                 let Some(t) = self.tabs.get_mut(tab) else {
                     return;
                 };
+                // A superseded navigation (or our own error page) finishing late must not end
+                // the current load or show an error over it.
+                if t.navigation != Some(navigation) {
+                    debug!(?tab, navigation, ?outcome, "ignoring a stale navigation");
+                    return;
+                }
+                t.navigation = None;
                 t.loading = false;
                 t.load_finished = Some(Instant::now());
                 let showing_error = t.showing_error;
@@ -1132,6 +1148,7 @@ impl App {
                 for tab in self.tabs.iter_mut() {
                     tab.view = ViewState::NotCreated;
                     tab.loading = false;
+                    tab.navigation = None;
                     tab.showing_error = false;
                     tab.expect_error_page = false;
                     tab.pending = Some(tab.url.clone());

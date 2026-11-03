@@ -31,6 +31,8 @@ pub struct BrowserTab {
     pub pending: Option<String>,
     pub view: ViewState,
     pub loading: bool,
+    /// The engine's id of the current navigation; completions of older ones are ignored.
+    pub navigation: Option<u64>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     /// When the current load started; drives the progress bar.
@@ -54,6 +56,7 @@ impl BrowserTab {
             pending: Some(url),
             view: ViewState::NotCreated,
             loading: false,
+            navigation: None,
             can_go_back: false,
             can_go_forward: false,
             load_started: None,

@@ -64,12 +64,15 @@ pub enum EngineEvent {
         tab: TabId,
         message: String,
     },
+    /// `navigation` identifies the load; a later `NavigationCompleted` carries the same id.
     NavigationStarting {
         tab: TabId,
+        navigation: u64,
         url: String,
     },
     NavigationCompleted {
         tab: TabId,
+        navigation: u64,
         outcome: LoadOutcome,
     },
     SourceChanged {
