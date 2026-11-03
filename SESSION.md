@@ -1,7 +1,7 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-03 · **Version:** 0.1.0 · **Current milestone:** MVP 0.3 (next) — MVP 0.2 done
+> **Last updated:** 2026-11-03 · **Version:** 0.2.0 · **Current milestone:** MVP 0.3 (next) — MVP 0.2 done
 
 ## Where we are
 
@@ -60,7 +60,6 @@
 - [ ] Multi-monitor DPI test (100 % ↔ 200 %) — needs a second monitor.
 - [ ] True cold-start measurement (after reboot).
 - [ ] Tracker-blocking memory trial (Strict tracking prevention, renderer limit) — postponed to MVP 0.4.
-- [ ] Bump the version to 0.2.0 when tagging the milestone (Cargo.toml still says 0.1.0).
 - [ ] Address field: a URL longer than the field shows its end when selected (standard EDIT behaviour).
 
 ## MVP 0.2 — Native browser UI (done)

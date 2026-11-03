@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-11-03 — Native Browser UI
+
 ### Added
 - Custom window frame (ADR 0001): tabs in the title bar over Mica (solid fallback on Windows 10),
   Drift-drawn minimize/maximize/close buttons with Snap Layouts, native resize borders, and the window menu
@@ -83,5 +85,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CI on Windows: format, clippy, tests, release build.
 
 [Unreleased]: #unreleased
+[0.2.0]: #020--2026-11-03--native-browser-ui
 [0.1.0]: #010--2026-11-02--engine-host
 [0.0.0]: #000--2026-11-02--foundations

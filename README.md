@@ -6,8 +6,9 @@ Drift uses Microsoft WebView2 (Chromium) to render web pages and builds everythi
 navigation, tabs, storage, privacy controls and — its main focus — **adaptive memory management** that keeps
 the tab you're using fast while putting the tabs you're not using to sleep.
 
-> **Status: early development (v0.1.0).** Drift browses the web in a single tab with a temporary address bar.
-> The designed interface, multiple tabs and tab sleeping arrive in the next milestones — see [Roadmap](#roadmap).
+> **Status: early development (v0.2.0).** Drift has its designed interface — tabs in the title bar, toolbar,
+> address pill with site chip, floating page card, new-tab page — and multiple tabs. Tab sleeping and session
+> restore arrive next — see [Roadmap](#roadmap).
 
 ## Why Drift
 
@@ -29,21 +30,30 @@ the tab you're using fast while putting the tabs you're not using to sleep.
 ## Build and run
 
 ```sh
-cargo run                      # debug build, opens the home page
+cargo run                      # debug build, opens the new-tab page
 cargo run -- example.com       # open an address
 cargo run -- "rust ownership"  # or a search
 cargo build --release          # optimized build: target/release/drift.exe
 ```
 
-## Using Drift (v0.1)
+## Using Drift (v0.2)
 
 | Action | Shortcut |
 |---|---|
-| Focus the address bar | Ctrl+L · Alt+D · F6 |
+| New tab / close tab | Ctrl+T / Ctrl+W · Ctrl+F4 (or the + button, × on a tab, middle-click a tab) |
+| Next / previous tab | Ctrl+Tab · Ctrl+PgDn / Ctrl+Shift+Tab · Ctrl+PgUp |
+| Go to tab 1–8 / last tab | Ctrl+1 … Ctrl+8 / Ctrl+9 |
+| Focus the address bar | Ctrl+L · Alt+D · F6 (or click the address pill) |
 | Go / search | Type, then Enter (Esc reverts) |
-| Back / forward | Alt+← / Alt+→ (or mouse/keyboard back and forward keys) |
+| Back / forward | Alt+← / Alt+→ (or the toolbar buttons, mouse/keyboard back and forward keys) |
 | Reload / hard reload | F5 · Ctrl+R / Ctrl+F5 · Ctrl+Shift+R |
 | Stop loading | Esc |
+| Full screen | F11 |
+| App menu | Alt+F (or ⋯) |
+| Move through the toolbar | Tab / Shift+Tab, then Enter or Space |
+
+Links that open a new window (`target=_blank`, `window.open`) open as a tab next to the page that opened them.
+Drift follows the Windows light/dark setting.
 
 Failed pages and crashed pages show a Drift error page with **Try again**. If WebView2's browser process dies,
 Drift restarts its engine and reloads the page.
@@ -73,17 +83,19 @@ protect_audio_tabs = true
 ```
 src/
 ├─ main.rs          Entry point: data folders, logging, start the app
-├─ app/             Wiring: window, engine and tab state; message loop; logging
-├─ browser/         Pure logic: commands, address-bar resolution, shortcuts
-├─ engine/          Engine trait + WebView2 implementation (the only WebView2 code)
+├─ app/             Wiring: window, chrome and address field; applies dispatcher effects; message loop
+├─ browser/         Dispatcher (commands + engine events → tabs), address resolution, shortcuts, error pages
+├─ tabs/            Tab records: open, activate, close, order
+├─ engine/          Engine trait + WebView2 implementation (the only WebView2 code) + fake for tests
 ├─ performance/     Memory monitor, pressure levels, resource policy
 ├─ storage/         settings.toml
-├─ platform/        Win32 helpers: window, DPI, keyboard, paths
-├─ ui/              Address bar, layout, error pages
+├─ platform/        Win32 helpers: custom frame, Direct2D canvas, keyboard, paths
+├─ ui/              Chrome layout and painting, design tokens, icons, address field, new-tab page
 └─ models/          Plain shared data types
 design/             Design canvas source (mockups)
 docs/               Architecture, ADRs, benchmarks, design tokens
 examples/           Spikes A (custom frame) and B (memory measurement)
+assets/             App manifest, new-tab page
 scripts/            bench.ps1, check-orphans.ps1
 ```
 
@@ -109,9 +121,9 @@ All three checks (format, clippy, tests) must pass before a change is done; CI r
 | Version | Milestone | Status |
 |---|---|---|
 | 0.0 | Foundations: spikes, ADRs, design direction | Done |
-| **0.1** | **Engine Host: window, WebView2, navigation, errors, clean shutdown** | **Done** |
-| 0.2 | Native UI: custom title bar, tab pills, toolbar, address bar, multiple tabs | Next |
-| 0.3 | Tab management: sleeping, discarding, session restore, pinned tabs | Planned |
+| 0.1 | Engine Host: window, WebView2, navigation, errors, clean shutdown | Done |
+| **0.2** | **Native UI: custom title bar, tab pills, toolbar, address bar, multiple tabs** | **Done** |
+| 0.3 | Tab management: sleeping, discarding, session restore, pinned tabs | Next |
 | 0.4 | Memory performance: tuned policies, `drift://performance`, Chrome/Edge comparison | Planned |
 | 0.5 | Services: history, bookmarks, downloads, permissions, privacy, settings page | Planned |
 | 1.0 | Release: installer, default browser, crash handling, accessibility | Planned |
