@@ -30,6 +30,10 @@ pub struct TabView<'a> {
     pub id: TabId,
     pub title: &'a str,
     pub loading: bool,
+    /// Sleeping or discarded: dimmed, with a moon badge.
+    pub resting: bool,
+    pub audible: bool,
+    pub muted: bool,
 }
 
 /// The active tab's toolbar state.
@@ -67,6 +71,8 @@ pub struct ChromeState<'a> {
     pub spinner_deg: f32,
     pub toolbar: ToolbarState<'a>,
     pub progress: Option<Progress>,
+    /// Sleeping or discarded tabs, for the memory pill.
+    pub resting: usize,
 }
 
 struct Fonts {
@@ -133,6 +139,9 @@ impl ChromeRenderer {
             ctx.page_card(layout.page);
             ctx.title_bar(layout);
             ctx.toolbar(layout);
+            if let Some(pill) = layout.toolbar.memory_pill {
+                ctx.memory_pill(pill, state.resting);
+            }
             if let Some(progress) = state.progress {
                 ctx.progress(layout.page, progress);
             }
@@ -234,28 +243,60 @@ impl Ctx<'_> {
             } else {
                 p.text_secondary
             };
+            // Sleeping tabs show their favicon at 45 % (tokens.md §7).
+            let rest = if tab.resting {
+                theme::INACTIVE_OPACITY
+            } else {
+                1.0
+            };
             f.text(
                 GLOBE_GLYPH,
                 &self.fonts.favicon,
                 slot.icon,
-                color.faded(dim),
+                color.faded(dim * rest),
             );
         }
 
         let (format, color) = if active {
             (&self.fonts.tab_active, p.text_primary)
-        } else if hovered {
+        } else if hovered && !tab.resting {
             (&self.fonts.tab, p.text_primary)
         } else {
             (&self.fonts.tab, p.text_secondary)
         };
         let show_close = active || hovered;
-        let title_area = if show_close {
-            slot.title
+        // A badge (moon, speaker) takes the close button's place, or sits just left of it.
+        let badge = if tab.audible || tab.muted {
+            Some(if tab.muted {
+                (Icon::SpeakerMuted, p.icon)
+            } else {
+                (Icon::Speaker, p.icon)
+            })
+        } else if tab.resting {
+            Some((Icon::Moon, p.sleeping))
         } else {
-            slot.title_wide
+            None
+        };
+        let badge_rect = if show_close {
+            RectF {
+                x: slot.close.x - slot.close.width,
+                ..slot.close
+            }
+        } else {
+            slot.close
+        };
+        let title_area = match (show_close, badge.is_some()) {
+            (false, false) => slot.title_wide,
+            (true, true) => RectF {
+                width: (badge_rect.x - 2.0 - slot.title.x).max(0.0),
+                ..slot.title
+            },
+            _ => slot.title,
         };
         f.text(tab.title, format, title_area, color.faded(dim));
+        if let Some((icon, color)) = badge {
+            icons::draw(f, icon, badge_rect.centered_square(12.0), color.faded(dim));
+        }
 
         if show_close {
             let close = slot.close.centered_square(18.0);
@@ -402,6 +443,24 @@ impl Ctx<'_> {
             t.edit.height,
         );
         f.text(shown.rest, &self.fonts.address, rest, secondary);
+    }
+
+    /// "N sleeping" in `accent.soft` (tokens.md §8).
+    fn memory_pill(&self, pill: RectF, resting: usize) {
+        let (f, p) = (self.f, self.p);
+        f.fill_rounded(pill, pill.height / 2.0, p.accent_soft);
+        let ink = p.accent_on_soft.faded(self.dim);
+        let mid = pill.y + pill.height / 2.0;
+        let moon = RectF::new(pill.x + 10.0, mid - 6.5, 13.0, 13.0);
+        icons::draw(f, Icon::Moon, moon, ink);
+        let text = format!("{resting} sleeping");
+        let label = RectF::new(
+            moon.right() + 6.0,
+            pill.y,
+            pill.right() - 10.0 - moon.right() - 6.0,
+            pill.height,
+        );
+        f.text(&text, &self.fonts.tab_active, label, ink);
     }
 
     /// The 2 dip loading bar along the page card's top edge.

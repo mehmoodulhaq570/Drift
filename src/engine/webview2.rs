@@ -12,9 +12,10 @@ use webview2_com::{
     ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, HistoryChangedEventHandler,
-    Microsoft::Web::WebView2::Win32::*, MoveFocusRequestedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, TrySuspendCompletedHandler,
 };
 use windows::{
     Win32::Foundation::{E_POINTER, HWND, RECT},
@@ -284,6 +285,47 @@ impl Engine for WebView2Engine {
         Ok(())
     }
 
+    fn set_low_memory(&mut self, tab: TabId, low: bool) -> std::result::Result<(), EngineError> {
+        let webview: ICoreWebView2_19 = self.view(tab)?.webview.cast()?;
+        let level = if low {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: UI-thread call on a live webview.
+        unsafe { webview.SetMemoryUsageTargetLevel(level)? };
+        Ok(())
+    }
+
+    fn try_suspend(&mut self, tab: TabId) -> std::result::Result<(), EngineError> {
+        let webview: ICoreWebView2_3 = self.view(tab)?.webview.cast()?;
+        let sink = self.ctx.sink.clone();
+        let handler = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
+            sink.push(EngineEvent::SuspendCompleted {
+                tab,
+                suspended: result.is_ok() && suspended,
+            });
+            Ok(())
+        }));
+        // SAFETY: UI-thread call; the dispatcher only suspends hidden views, as TrySuspend requires.
+        unsafe { webview.TrySuspend(&handler)? };
+        Ok(())
+    }
+
+    fn resume(&mut self, tab: TabId) -> std::result::Result<(), EngineError> {
+        let webview: ICoreWebView2_3 = self.view(tab)?.webview.cast()?;
+        // SAFETY: UI-thread call on a live webview; a no-op unless suspended.
+        unsafe { webview.Resume()? };
+        Ok(())
+    }
+
+    fn set_muted(&mut self, tab: TabId, muted: bool) -> std::result::Result<(), EngineError> {
+        let webview: ICoreWebView2_8 = self.view(tab)?.webview.cast()?;
+        // SAFETY: UI-thread call on a live webview.
+        unsafe { webview.SetIsMuted(muted)? };
+        Ok(())
+    }
+
     fn parent_window_moved(&mut self) {
         let views: Vec<View> = self.ctx.shared.borrow().views.values().cloned().collect();
         for view in views {
@@ -441,6 +483,31 @@ fn attach(
             })),
             &mut token,
         )?;
+
+        // Audio state protects a tab from sleeping (ADR 0005). Optional: older runtimes lack it.
+        match webview.cast::<ICoreWebView2_8>() {
+            Ok(webview8) => {
+                let s = sink.clone();
+                webview8.add_IsDocumentPlayingAudioChanged(
+                    &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                        move |sender, _| {
+                            if let Some(wv) = sender {
+                                let mut playing = BOOL::default();
+                                wv.cast::<ICoreWebView2_8>()?
+                                    .IsDocumentPlayingAudio(&mut playing)?;
+                                s.push(EngineEvent::AudioChanged {
+                                    tab,
+                                    playing: playing.as_bool(),
+                                });
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                )?;
+            }
+            Err(e) => tracing::warn!(error = %e, "no audio events (WebView2 Runtime too old)"),
+        }
 
         let s = sink.clone();
         webview.add_ContainsFullScreenElementChanged(

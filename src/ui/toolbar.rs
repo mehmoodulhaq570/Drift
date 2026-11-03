@@ -10,6 +10,9 @@ const PILL_MARGIN: f32 = 24.0;
 const PILL_ICON_X: f32 = 12.0;
 const EDIT_HEIGHT: f32 = 20.0;
 const EDIT_RIGHT_PADDING: f32 = 14.0;
+/// The "N sleeping" pill (tokens.md §8, Memory pill), left of the menu button.
+const MEMORY_PILL_W: f32 = 100.0;
+const MEMORY_PILL_H: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarLayout {
@@ -17,6 +20,8 @@ pub struct ToolbarLayout {
     pub forward: RectF,
     pub reload: RectF,
     pub menu: RectF,
+    /// "N sleeping", shown only while tabs sleep.
+    pub memory_pill: Option<RectF>,
     /// The address pill.
     pub address: RectF,
     /// Security or search icon inside the pill.
@@ -25,8 +30,9 @@ pub struct ToolbarLayout {
     pub edit: RectF,
 }
 
-/// Lays out the toolbar row for a window `width` DIPs wide.
-pub fn layout(width: f32) -> ToolbarLayout {
+/// Lays out the toolbar row for a window `width` DIPs wide, with room for the memory pill when
+/// `memory_pill` (some tabs are sleeping).
+pub fn layout(width: f32, memory_pill: bool) -> ToolbarLayout {
     let top = size::TITLEBAR + (size::TOOLBAR - size::TOOLBAR_BUTTON) / 2.0;
     let button = |x: f32| RectF::new(x, top, size::TOOLBAR_BUTTON, size::TOOLBAR_BUTTON);
     let step = size::TOOLBAR_BUTTON + BUTTON_GAP;
@@ -35,7 +41,15 @@ pub fn layout(width: f32) -> ToolbarLayout {
 
     // Centered in the window, capped at the maximum width, never over the buttons.
     let left = reload.right() + PILL_MARGIN;
-    let right = menu.x - PILL_MARGIN;
+    let memory_pill = memory_pill.then(|| {
+        RectF::new(
+            menu.x - BUTTON_GAP - MEMORY_PILL_W,
+            size::TITLEBAR + (size::TOOLBAR - MEMORY_PILL_H) / 2.0,
+            MEMORY_PILL_W,
+            MEMORY_PILL_H,
+        )
+    });
+    let right = memory_pill.map_or(menu.x, |p| p.x) - PILL_MARGIN;
     let pill_w = (right - left).clamp(0.0, size::ADDRESS_MAX_W);
     let pill_x = ((width - pill_w) / 2.0).clamp(left, (right - pill_w).max(left));
     let pill_y = size::TITLEBAR + (size::TOOLBAR - size::ADDRESS_HEIGHT) / 2.0;
@@ -60,6 +74,7 @@ pub fn layout(width: f32) -> ToolbarLayout {
         forward,
         reload,
         menu,
+        memory_pill,
         address,
         address_icon,
         edit,
@@ -72,7 +87,7 @@ mod tests {
 
     #[test]
     fn buttons_and_centered_pill_at_1280() {
-        let t = layout(1280.0);
+        let t = layout(1280.0, false);
         assert_eq!(t.back, RectF::new(8.0, 50.0, 36.0, 36.0));
         assert_eq!(t.forward.x, 48.0);
         assert_eq!(t.reload.x, 88.0);
@@ -84,7 +99,7 @@ mod tests {
 
     #[test]
     fn narrow_window_shrinks_the_pill_between_the_buttons() {
-        let t = layout(600.0);
+        let t = layout(600.0, false);
         assert!(t.address.x >= t.reload.right() + PILL_MARGIN);
         assert!(t.address.right() <= t.menu.x - PILL_MARGIN + 0.01);
         assert!(t.address.width < size::ADDRESS_MAX_W);
@@ -92,15 +107,26 @@ mod tests {
 
     #[test]
     fn edit_field_sits_inside_the_pill_after_the_icon() {
-        let t = layout(1280.0);
+        let t = layout(1280.0, false);
         assert!(t.edit.x > t.address_icon.right());
         assert!(t.edit.right() < t.address.right());
         assert!(t.edit.y > t.address.y && t.edit.bottom() < t.address.bottom());
     }
 
     #[test]
+    fn memory_pill_sits_left_of_the_menu_and_narrows_the_address() {
+        let without = layout(1000.0, false);
+        let with = layout(1000.0, true);
+        assert_eq!(without.memory_pill, None);
+        let pill = with.memory_pill.unwrap();
+        assert!(pill.right() < with.menu.x);
+        assert!(with.address.right() <= pill.x - PILL_MARGIN + 0.01);
+        assert!(with.address.width < without.address.width);
+    }
+
+    #[test]
     fn tiny_window_never_goes_negative() {
-        let t = layout(50.0);
+        let t = layout(50.0, true);
         assert!(t.address.width >= 0.0 && t.edit.width >= 0.0);
     }
 }

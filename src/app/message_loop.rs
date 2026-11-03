@@ -10,7 +10,7 @@ use windows::{
     core::w,
 };
 
-use super::{APP_MENU, App, AppError, WindowAction};
+use super::{App, AppError, WindowAction};
 use crate::{
     platform::{
         self, ComApartment,
@@ -27,6 +27,12 @@ pub const WM_APP_WINDOW_ACTIONS: u32 = WM_APP + 2;
 /// Posted when the address field or the main window gains or loses focus; handled once the
 /// app is free (focus changes arrive from inside `SetFocus`, mid-update).
 const WM_APP_FOCUS_CHANGED: u32 = WM_APP + 3;
+/// Developer commands (see `App::on_dev_command`); ignored unless `DRIFT_DEV_COMMANDS=1`.
+const WM_APP_DEV: u32 = WM_APP + 10;
+
+thread_local! {
+    static DEV_COMMANDS: bool = std::env::var_os("DRIFT_DEV_COMMANDS").is_some_and(|v| v == "1");
+}
 
 /// Resource-management sampling tick. Reading system memory takes microseconds, so it runs on
 /// the UI thread, where WebView2 process metrics must be read anyway.
@@ -98,9 +104,15 @@ fn run_window_actions(hwnd: HWND) {
                 platform::window::toggle_maximize(hwnd);
             }
             WindowAction::Caption(CaptionButton::Close) => platform::window::request_close(hwnd),
-            WindowAction::Menu(anchor) => {
-                if let Some(id) = platform::window::show_popup_menu(hwnd, APP_MENU, anchor) {
-                    with_app(|app| app.on_menu_command(id));
+            WindowAction::Menu {
+                menu,
+                anchor,
+                right_align,
+            } => {
+                let chosen =
+                    platform::window::show_popup_menu(hwnd, &menu.items, anchor, right_align);
+                if let Some(id) = chosen {
+                    with_app(|app| app.on_menu_command(&menu, id));
                 }
             }
             WindowAction::ToggleFullscreen => {
@@ -173,6 +185,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             LRESULT(0)
         }
+        WM_APP_DEV if DEV_COMMANDS.with(|on| *on) => {
+            with_app(|app| app.on_dev_command(wparam.0, lparam.0));
+            LRESULT(0)
+        }
         WM_APP_WINDOW_ACTIONS => {
             run_window_actions(hwnd);
             LRESULT(0)
@@ -228,6 +244,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_LBUTTONUP => {
             let (x, y) = point();
             with_app(|app| app.on_left_up(x, y));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = point();
+            with_app(|app| app.on_right_up(x, y));
             LRESULT(0)
         }
         WM_MBUTTONUP => {

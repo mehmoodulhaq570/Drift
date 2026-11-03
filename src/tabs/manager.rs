@@ -1,8 +1,9 @@
 //! Tab records: create, close, switch. Pure — the app turns the results into engine calls.
 //! A record exists whether or not its tab has a live view (CLAUDE.md: tab record ≠ live view).
 
-use std::time::Instant;
+use std::{collections::VecDeque, time::Instant};
 
+use super::lifecycle::Lifecycle;
 use crate::models::TabId;
 
 /// Host Drift's internal pages are served from (a virtual host mapped to a local folder).
@@ -10,15 +11,16 @@ pub const INTERNAL_HOST: &str = "drift.internal";
 /// The local new-tab page.
 pub const NEW_TAB_URL: &str = "https://drift.internal/newtab.html";
 const NEW_TAB_TITLE: &str = "New Tab";
+/// How many closed tabs Ctrl+Shift+T can bring back.
+const CLOSED_TABS_KEPT: usize = 25;
 
-/// Whether the engine has a view for the tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewState {
-    /// No view yet; one is created the first time the tab is shown.
-    NotCreated,
-    /// `create_view` was called; waiting for `ViewReady`.
-    Creating,
-    Ready,
+/// What is remembered about a closed tab so it can be reopened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedTab {
+    pub url: String,
+    pub title: String,
+    /// Position in the strip when it was closed.
+    pub index: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -29,8 +31,11 @@ pub struct BrowserTab {
     pub url: String,
     /// URL to load once the view exists.
     pub pending: Option<String>,
-    pub view: ViewState,
+    pub lifecycle: Lifecycle,
     pub loading: bool,
+    /// The page is playing audio (also while muted); such tabs never sleep.
+    pub audible: bool,
+    pub muted: bool,
     /// The engine's id of the current navigation; completions of older ones are ignored.
     pub navigation: Option<u64>,
     pub can_go_back: bool,
@@ -54,8 +59,10 @@ impl BrowserTab {
             title: String::new(),
             url: url.clone(),
             pending: Some(url),
-            view: ViewState::NotCreated,
+            lifecycle: Lifecycle::NotCreated,
             loading: false,
+            audible: false,
+            muted: false,
             navigation: None,
             can_go_back: false,
             can_go_forward: false,
@@ -99,6 +106,8 @@ pub struct TabManager {
     tabs: Vec<BrowserTab>,
     active: Option<TabId>,
     next_id: u64,
+    /// Most recently closed last.
+    closed: VecDeque<ClosedTab>,
 }
 
 impl TabManager {
@@ -110,6 +119,20 @@ impl TabManager {
     pub fn open(&mut self, url: String) -> TabId {
         let index = self.tabs.len();
         self.insert(index, url)
+    }
+
+    /// Reopens the most recently closed tab at its old position (clamped). It is not activated.
+    pub fn reopen_closed(&mut self) -> Option<TabId> {
+        let closed = self.closed.pop_back()?;
+        let id = self.insert(closed.index.min(self.tabs.len()), closed.url);
+        if let Some(tab) = self.get_mut(id) {
+            tab.title = closed.title;
+        }
+        Some(id)
+    }
+
+    pub fn has_closed(&self) -> bool {
+        !self.closed.is_empty()
     }
 
     /// Inserts a tab right after `opener` (at the end if it is gone). It is not activated.
@@ -163,6 +186,14 @@ impl TabManager {
     pub fn close(&mut self, id: TabId, now: Instant) -> Option<Closed> {
         let index = self.index_of(id)?;
         let tab = self.tabs.remove(index);
+        if self.closed.len() == CLOSED_TABS_KEPT {
+            self.closed.pop_front();
+        }
+        self.closed.push_back(ClosedTab {
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            index,
+        });
         let mut next_active = None;
         if self.active == Some(id) {
             self.active = None;
@@ -242,7 +273,7 @@ mod tests {
         assert_eq!(ids, vec![TabId(1), TabId(2), TabId(3)]);
         assert_eq!(m.active_id(), None);
         let tab = m.get(TabId(2)).unwrap();
-        assert_eq!(tab.view, ViewState::NotCreated);
+        assert_eq!(tab.lifecycle, Lifecycle::NotCreated);
         assert_eq!(tab.pending.as_deref(), Some("https://1.test"));
     }
 
@@ -346,6 +377,41 @@ mod tests {
         tab.title = "Example Domain".into();
         assert_eq!(tab.display_title(), "Example Domain");
         assert_eq!(tab.display_url(), "https://example.com/");
+    }
+
+    #[test]
+    fn reopening_closed_tabs_restores_them_in_place_newest_first() {
+        let (mut m, ids) = manager(3);
+        let now = Instant::now();
+        m.activate(ids[0], now);
+        m.close(ids[1], now);
+        m.close(ids[2], now);
+        let last = m.reopen_closed().unwrap();
+        assert_eq!(m.get(last).unwrap().url, "https://2.test");
+        let first = m.reopen_closed().unwrap();
+        assert_eq!(m.get(first).unwrap().url, "https://1.test");
+        let order: Vec<&str> = m.iter().map(|t| t.url.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["https://0.test", "https://1.test", "https://2.test"]
+        );
+        assert!(!m.has_closed());
+        assert_eq!(m.reopen_closed(), None);
+    }
+
+    #[test]
+    fn the_closed_stack_is_bounded() {
+        let mut m = TabManager::new();
+        let now = Instant::now();
+        for i in 0..CLOSED_TABS_KEPT + 5 {
+            let id = m.open(format!("https://{i}.test"));
+            m.close(id, now);
+        }
+        let mut reopened = 0;
+        while m.reopen_closed().is_some() {
+            reopened += 1;
+        }
+        assert_eq!(reopened, CLOSED_TABS_KEPT);
     }
 
     #[test]

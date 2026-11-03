@@ -17,12 +17,22 @@ pub enum Command {
     NewTab,
     CloseTab(TabId),
     CloseActiveTab,
+    /// Closes every other unpinned tab.
+    CloseOtherTabs(TabId),
+    CloseTabsToTheRight(TabId),
+    /// Reopens the most recently closed tab where it was (Ctrl+Shift+T).
+    ReopenClosedTab,
+    DuplicateTab(TabId),
+    ReloadTab(TabId),
     ActivateTab(TabId),
     /// Activates the tab `offset` places away, wrapping (Ctrl+Tab = 1, Ctrl+Shift+Tab = −1).
     CycleTab(isize),
     /// Activates the tab at this index (Ctrl+1…8).
     SelectTab(usize),
     SelectLastTab,
+    /// Put a background tab to sleep now (tab menu); never the active tab.
+    SleepTab(TabId),
+    ToggleMute(TabId),
     ToggleFullscreen,
     /// Opens the app menu (⋯).
     OpenMenu,

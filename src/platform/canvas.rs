@@ -379,8 +379,16 @@ impl Frame<'_> {
     }
 
     /// Strokes a path with round caps and joins.
+    /// Fills a closed path.
+    pub fn fill_path(&self, ops: &[PathOp], color: Color) {
+        if let Some(geometry) = self.geometry(ops, true) {
+            // SAFETY: inside BeginDraw/EndDraw; the geometry is complete.
+            unsafe { self.rt.FillGeometry(&geometry, self.brush(color), None) };
+        }
+    }
+
     pub fn stroke_path(&self, ops: &[PathOp], width: f32, color: Color) {
-        if let Some(geometry) = self.geometry(ops) {
+        if let Some(geometry) = self.geometry(ops, false) {
             // SAFETY: inside BeginDraw/EndDraw; the geometry is complete.
             unsafe {
                 self.rt
@@ -421,7 +429,12 @@ impl Frame<'_> {
         );
     }
 
-    fn geometry(&self, ops: &[PathOp]) -> Option<ID2D1PathGeometry> {
+    fn geometry(&self, ops: &[PathOp], filled: bool) -> Option<ID2D1PathGeometry> {
+        let begin = if filled {
+            D2D1_FIGURE_BEGIN_FILLED
+        } else {
+            D2D1_FIGURE_BEGIN_HOLLOW
+        };
         // SAFETY: the sink is used only until Close(); figures are begun before segments are
         // added and ended before the next Move.
         unsafe {
@@ -434,7 +447,7 @@ impl Frame<'_> {
                         if open {
                             sink.EndFigure(D2D1_FIGURE_END_OPEN);
                         }
-                        sink.BeginFigure(point(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink.BeginFigure(point(x, y), begin);
                         open = true;
                     }
                     PathOp::Line(x, y) if open => sink.AddLine(point(x, y)),

@@ -55,6 +55,7 @@ pub fn command_for(chord: KeyChord) -> Option<Command> {
         (RIGHT, false, false, true) | (BROWSER_FORWARD, ..) => Command::Forward,
         (ESCAPE, false, false, false) => Command::Stop,
         (T, true, false, false) => Command::NewTab,
+        (T, true, true, false) => Command::ReopenClosedTab,
         (W, true, false, false) | (F4, true, false, false) => Command::CloseActiveTab,
         (TAB, true, false, false) | (PAGE_DOWN, true, false, false) => Command::CycleTab(1),
         (TAB, true, true, false) | (PAGE_UP, true, false, false) => Command::CycleTab(-1),
@@ -136,6 +137,10 @@ mod tests {
         assert_eq!(
             command_for(chord(vk::T, true, false, false)),
             Some(Command::NewTab)
+        );
+        assert_eq!(
+            command_for(chord(vk::T, true, true, false)),
+            Some(Command::ReopenClosedTab)
         );
         assert_eq!(
             command_for(chord(vk::W, true, false, false)),

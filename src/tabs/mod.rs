@@ -1,4 +1,5 @@
-//! Tab records and their order. The lifecycle state machine (sleeping, discarded) and
-//! restoration arrive in MVP 0.3.
+//! Tab records, their order, and the lifecycle state machine (active, background, sleeping,
+//! discarded).
 
+pub mod lifecycle;
 pub mod manager;

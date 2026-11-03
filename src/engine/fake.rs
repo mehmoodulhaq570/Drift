@@ -21,6 +21,10 @@ pub enum Call {
     SetBounds(TabId, Rect),
     Focus(TabId),
     FocusFrom(TabId, bool),
+    SetLowMemory(TabId, bool),
+    TrySuspend(TabId),
+    Resume(TabId),
+    SetMuted(TabId, bool),
     CloseAll,
 }
 
@@ -141,6 +145,26 @@ impl Engine for FakeEngine {
 
     fn focus_from(&mut self, tab: TabId, forward: bool) -> Result<(), EngineError> {
         self.record(Call::FocusFrom(tab, forward));
+        Ok(())
+    }
+
+    fn set_low_memory(&mut self, tab: TabId, low: bool) -> Result<(), EngineError> {
+        self.record(Call::SetLowMemory(tab, low));
+        Ok(())
+    }
+
+    fn try_suspend(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::TrySuspend(tab));
+        Ok(())
+    }
+
+    fn resume(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::Resume(tab));
+        Ok(())
+    }
+
+    fn set_muted(&mut self, tab: TabId, muted: bool) -> Result<(), EngineError> {
+        self.record(Call::SetMuted(tab, muted));
         Ok(())
     }
 

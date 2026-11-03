@@ -301,12 +301,25 @@ pub fn show_window_menu(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
-/// One entry of a popup menu; `None` is a separator.
-pub type MenuItem<'a> = Option<(u32, &'a str)>;
+/// One entry of a popup menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    Item {
+        id: u32,
+        label: String,
+        enabled: bool,
+    },
+    Separator,
+}
 
-/// Shows a popup menu whose top-right corner is at a client point; returns the chosen id.
-/// Runs a modal loop, so call it without holding app state.
-pub fn show_popup_menu(hwnd: HWND, items: &[MenuItem], (x, y): (i32, i32)) -> Option<u32> {
+/// Shows a popup menu at a client point — its top-right corner there when `right_align`, else
+/// its top-left — and returns the chosen id. Runs a modal loop: call it without app state held.
+pub fn show_popup_menu(
+    hwnd: HWND,
+    items: &[MenuItem],
+    (x, y): (i32, i32),
+    right_align: bool,
+) -> Option<u32> {
     let mut pt = POINT { x, y };
     // SAFETY: the menu is created, shown modally and destroyed on this thread; labels outlive
     // the AppendMenuW calls, which copy them.
@@ -315,15 +328,26 @@ pub fn show_popup_menu(hwnd: HWND, items: &[MenuItem], (x, y): (i32, i32)) -> Op
         let menu = CreatePopupMenu().ok()?;
         for item in items {
             let _ = match item {
-                Some((id, label)) => {
-                    AppendMenuW(menu, MF_STRING, *id as usize, &HSTRING::from(*label))
+                MenuItem::Item { id, label, enabled } => {
+                    let state = if *enabled { MF_ENABLED } else { MF_GRAYED };
+                    AppendMenuW(
+                        menu,
+                        MF_STRING | state,
+                        *id as usize,
+                        &HSTRING::from(label.as_str()),
+                    )
                 }
-                None => AppendMenuW(menu, MF_SEPARATOR, 0, None),
+                MenuItem::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, None),
             };
         }
+        let align = if right_align {
+            TPM_RIGHTALIGN
+        } else {
+            TPM_LEFTALIGN
+        };
         let cmd = TrackPopupMenu(
             menu,
-            TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN,
+            TPM_RETURNCMD | align | TPM_TOPALIGN,
             pt.x,
             pt.y,
             None,

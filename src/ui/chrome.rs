@@ -42,6 +42,8 @@ pub struct ChromeInput<'a> {
     pub active: Option<TabId>,
     pub scroll: usize,
     pub fullscreen: bool,
+    /// Sleeping or discarded tabs (shows the memory pill).
+    pub resting: usize,
 }
 
 pub fn layout(input: &ChromeInput) -> ChromeLayout {
@@ -59,7 +61,7 @@ pub fn layout(input: &ChromeInput) -> ChromeLayout {
     };
     ChromeLayout {
         strip: tab_strip::layout(w, input.tabs, input.active, input.scroll),
-        toolbar: toolbar::layout(w),
+        toolbar: toolbar::layout(w, input.resting > 0),
         page,
         fullscreen: input.fullscreen,
     }
@@ -107,6 +109,7 @@ mod tests {
             active: Some(TabId(1)),
             scroll: 0,
             fullscreen,
+            resting: 0,
         }
     }
 

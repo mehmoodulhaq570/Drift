@@ -24,6 +24,10 @@ pub enum Icon {
     Maximize,
     Restore,
     CaptionClose,
+    /// Sleeping tab (filled).
+    Moon,
+    Speaker,
+    SpeakerMuted,
 }
 
 impl Icon {
@@ -150,6 +154,64 @@ impl Icon {
                 Move(10.0, 0.0),
                 Line(0.0, 10.0),
             ],
+            // From the mockup: M12.5 10.5 A5.5 5.5 0 0 1 5.5 3.5 a5.5 5.5 0 1 0 7 7 z
+            Self::Moon => vec![
+                Move(12.5, 10.5),
+                PathOp::Arc {
+                    x: 5.5,
+                    y: 3.5,
+                    radius: 5.5,
+                    clockwise: true,
+                    large: false,
+                },
+                PathOp::Arc {
+                    x: 12.5,
+                    y: 10.5,
+                    radius: 5.5,
+                    clockwise: false,
+                    large: true,
+                },
+                Close,
+            ],
+            Self::Speaker | Self::SpeakerMuted => {
+                let mut ops = vec![
+                    Move(2.5, 6.0),
+                    Line(5.0, 6.0),
+                    Line(8.5, 3.0),
+                    Line(8.5, 13.0),
+                    Line(5.0, 10.0),
+                    Line(2.5, 10.0),
+                    Close,
+                ];
+                if self == Self::Speaker {
+                    ops.extend([
+                        Move(11.0, 5.5),
+                        PathOp::Arc {
+                            x: 11.0,
+                            y: 10.5,
+                            radius: 3.5,
+                            clockwise: true,
+                            large: false,
+                        },
+                        Move(12.8, 3.5),
+                        PathOp::Arc {
+                            x: 12.8,
+                            y: 12.5,
+                            radius: 6.0,
+                            clockwise: true,
+                            large: false,
+                        },
+                    ]);
+                } else {
+                    ops.extend([
+                        Move(11.0, 6.0),
+                        Line(14.0, 9.0),
+                        Move(14.0, 6.0),
+                        Line(11.0, 9.0),
+                    ]);
+                }
+                ops
+            }
             // Drawn as filled dots.
             Self::Menu => Vec::new(),
         }
@@ -214,6 +276,10 @@ pub fn draw(f: &Frame, icon: Icon, r: RectF, color: Color) {
         }
         return;
     }
+    if icon == Icon::Moon {
+        f.fill_path(&place(&icon.strokes(), r, scale), color);
+        return;
+    }
     f.stroke_path(&place(&icon.strokes(), r, scale), stroke * scale, color);
 }
 
@@ -237,6 +303,9 @@ mod tests {
             Icon::Maximize,
             Icon::Restore,
             Icon::CaptionClose,
+            Icon::Moon,
+            Icon::Speaker,
+            Icon::SpeakerMuted,
         ] {
             let (grid, _) = icon.grid();
             let ops = icon.strokes();

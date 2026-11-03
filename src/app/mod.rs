@@ -33,14 +33,19 @@ use crate::{
         webview2::{self, VirtualHost, WebView2Engine},
     },
     models::{KeyChord, Rect, TabId},
-    performance::{memory_monitor::MemoryMonitor, resource_manager::ResourceManager},
+    performance::{
+        memory_monitor::MemoryMonitor, policy::TabAction, resource_manager::ResourceManager,
+    },
     platform::{
         self,
         paths::DriftPaths,
         window::{CaptionButton, FrameHit, MenuItem, Restore},
     },
     storage::settings,
-    tabs::manager::{INTERNAL_HOST, NEW_TAB_URL},
+    tabs::{
+        lifecycle::Lifecycle,
+        manager::{INTERNAL_HOST, NEW_TAB_URL},
+    },
     ui::{
         address_bar::AddressBar,
         chrome::{self, ChromeHit, ChromeInput, ChromeLayout},
@@ -58,19 +63,33 @@ const ANIMATION_FRAME_MS: u32 = 33;
 const PROGRESS_SWEEP: Duration = Duration::from_millis(theme::motion::PROGRESS_SWEEP as u64);
 const PROGRESS_FADE: Duration = Duration::from_millis(theme::motion::SLOW as u64);
 
-/// The app menu (⋯). Ids map to commands in `App::on_menu_command`.
-const MENU_NEW_TAB: u32 = 1;
-const MENU_CLOSE_TAB: u32 = 2;
-const MENU_FULLSCREEN: u32 = 3;
-const MENU_EXIT: u32 = 4;
-pub const APP_MENU: &[MenuItem] = &[
-    Some((MENU_NEW_TAB, "New tab\tCtrl+T")),
-    Some((MENU_CLOSE_TAB, "Close tab\tCtrl+W")),
-    None,
-    Some((MENU_FULLSCREEN, "Full screen\tF11")),
-    None,
-    Some((MENU_EXIT, "Exit")),
-];
+/// A popup menu and the command behind each entry (entry id = index + 1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Menu {
+    pub items: Vec<MenuItem>,
+    commands: Vec<Command>,
+}
+
+impl Menu {
+    fn item(mut self, label: &str, command: Command, enabled: bool) -> Self {
+        self.commands.push(command);
+        self.items.push(MenuItem::Item {
+            id: self.commands.len() as u32,
+            label: label.to_owned(),
+            enabled,
+        });
+        self
+    }
+
+    fn separator(mut self) -> Self {
+        self.items.push(MenuItem::Separator);
+        self
+    }
+
+    fn command(&self, id: u32) -> Option<Command> {
+        self.commands.get((id as usize).checked_sub(1)?).cloned()
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -87,11 +106,16 @@ pub enum AppError {
 
 /// Window operations that send messages synchronously or run a modal loop. The app queues them
 /// and the window procedure runs them once the app is no longer borrowed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WindowAction {
     Caption(CaptionButton),
-    /// Show the app menu with its top-right corner at this client point (physical pixels).
-    Menu((i32, i32)),
+    /// Show a menu at a client point (physical pixels): the app menu right-aligned under its
+    /// button, a tab menu at the cursor.
+    Menu {
+        menu: Menu,
+        anchor: (i32, i32),
+        right_align: bool,
+    },
     ToggleFullscreen,
 }
 
@@ -135,6 +159,22 @@ pub struct Startup {
     engine: Box<dyn Engine>,
     dark: bool,
     mica: bool,
+}
+
+/// The app menu (⋯).
+fn app_menu() -> Menu {
+    Menu::default()
+        .item("New tab\tCtrl+T", Command::NewTab, true)
+        .item("Close tab\tCtrl+W", Command::CloseActiveTab, true)
+        .item(
+            "Reopen closed tab\tCtrl+Shift+T",
+            Command::ReopenClosedTab,
+            true,
+        )
+        .separator()
+        .item("Full screen\tF11", Command::ToggleFullscreen, true)
+        .separator()
+        .item("Exit", Command::Quit, true)
 }
 
 fn start_engine(
@@ -300,7 +340,11 @@ impl App {
                 if self.fullscreen.is_none() {
                     let menu = self.chrome_layout().toolbar.menu;
                     let r = layout::to_physical(menu, self.dpi());
-                    self.queue(WindowAction::Menu((r.right(), r.bottom())));
+                    self.queue(WindowAction::Menu {
+                        menu: app_menu(),
+                        anchor: (r.right(), r.bottom()),
+                        right_align: true,
+                    });
                 }
             }
             Effect::CloseWindow => platform::window::request_close(self.hwnd),
@@ -373,11 +417,10 @@ impl App {
                 "memory sample"
             );
         }
-        // Actions are only planned for now: executing them (hide → TrySuspend, close controller)
-        // arrives with the tab lifecycle in MVP 0.3.
-        for (tab, action) in tick.actions {
-            info!(?tab, ?action, "resource policy decision");
-        }
+        debug!(decisions = ?tick.actions, "resource policy");
+        // The lifecycle filters repeated decisions; actual state changes are logged there.
+        self.browser.apply_policy(&tick.actions);
+        self.apply_effects();
     }
 
     /// DIPs per physical pixel.
@@ -401,6 +444,7 @@ impl App {
             active: tabs.active_id(),
             scroll: self.strip_scroll,
             fullscreen: self.fullscreen.is_some(),
+            resting: self.browser.resting_tabs(),
         })
     }
 
@@ -488,6 +532,9 @@ impl App {
                 id: t.id,
                 title: t.display_title(),
                 loading: t.loading,
+                resting: t.lifecycle.is_resting(),
+                audible: t.audible,
+                muted: t.muted,
             })
             .collect();
         let active = tabs.active();
@@ -510,6 +557,7 @@ impl App {
                 url: active.map_or("", |t| t.display_url()),
             },
             progress: self.progress(Instant::now()),
+            resting: self.browser.resting_tabs(),
         };
         if let Err(e) = self.chrome.paint(&layout, &state) {
             warn!(error = %e, "chrome paint failed");
@@ -815,19 +863,86 @@ impl App {
         platform::window::post(self.hwnd, message_loop::WM_APP_WINDOW_ACTIONS);
     }
 
+    /// Developer commands for benchmarks and tests, posted as `WM_APP_DEV` when Drift runs with
+    /// `DRIFT_DEV_COMMANDS=1`: 1 = sleep every background tab, 2 = discard them, 3 = activate the
+    /// tab at index `arg`, 4 = reduce memory of every background tab.
+    pub fn on_dev_command(&mut self, op: usize, arg: isize) {
+        info!(op, arg, "developer command");
+        match op {
+            1 => self.browser.apply_to_background(TabAction::Suspend),
+            2 => self.browser.apply_to_background(TabAction::Discard),
+            3 => self
+                .browser
+                .execute(Command::SelectTab(arg.max(0) as usize)),
+            4 => self.browser.apply_to_background(TabAction::ReduceMemory),
+            _ => return,
+        }
+        self.apply_effects();
+    }
+
     pub fn take_window_actions(&mut self) -> Vec<WindowAction> {
         std::mem::take(&mut self.window_actions)
     }
 
-    pub fn on_menu_command(&mut self, id: u32) {
-        let command = match id {
-            MENU_NEW_TAB => Command::NewTab,
-            MENU_CLOSE_TAB => Command::CloseActiveTab,
-            MENU_FULLSCREEN => Command::ToggleFullscreen,
-            MENU_EXIT => Command::Quit,
-            _ => return,
-        };
-        self.execute(command);
+    /// An entry of `menu` was chosen.
+    pub fn on_menu_command(&mut self, menu: &Menu, id: u32) {
+        if let Some(command) = menu.command(id) {
+            self.execute(command);
+        }
+    }
+
+    /// Right-click on a tab: its context menu at the cursor.
+    pub fn on_right_up(&mut self, x: i32, y: i32) {
+        if let Some(ChromeHit::Tab(id) | ChromeHit::TabClose(id)) = self.chrome_hit(x, y)
+            && let Some(menu) = self.tab_menu(id)
+        {
+            self.queue(WindowAction::Menu {
+                menu,
+                anchor: (x, y),
+                right_align: false,
+            });
+        }
+    }
+
+    fn tab_menu(&self, id: TabId) -> Option<Menu> {
+        let tabs = self.browser.tabs();
+        let tab = tabs.get(id)?;
+        let index = tabs.index_of(id)?;
+        let is_active = tabs.active_id() == Some(id);
+        let can_sleep = !is_active && matches!(tab.lifecycle, Lifecycle::Background { .. });
+        Some(
+            Menu::default()
+                .item("Reload", Command::ReloadTab(id), tab.lifecycle.has_view())
+                .item("Duplicate", Command::DuplicateTab(id), true)
+                .item(
+                    if tab.muted {
+                        "Unmute site"
+                    } else {
+                        "Mute site"
+                    },
+                    Command::ToggleMute(id),
+                    true,
+                )
+                .item("Put tab to sleep", Command::SleepTab(id), can_sleep)
+                .separator()
+                .item("Close tab\tCtrl+W", Command::CloseTab(id), true)
+                .item(
+                    "Close other tabs",
+                    Command::CloseOtherTabs(id),
+                    tabs.len() > 1,
+                )
+                .item(
+                    "Close tabs to the right",
+                    Command::CloseTabsToTheRight(id),
+                    index + 1 < tabs.len(),
+                )
+                .separator()
+                .item(
+                    "Reopen closed tab\tCtrl+Shift+T",
+                    Command::ReopenClosedTab,
+                    tabs.has_closed(),
+                ),
+        )
     }
 
     pub fn take_fullscreen(&mut self) -> Option<Restore> {

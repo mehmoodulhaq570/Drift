@@ -38,6 +38,13 @@ pub trait Engine {
     /// Moves keyboard focus into the page as if tabbing in: to its first focusable element when
     /// `forward`, else to its last (Shift+Tab from the toolbar).
     fn focus_from(&mut self, tab: TabId, forward: bool) -> Result<(), EngineError>;
+    /// Memory target for a hidden view: `true` = low (tier 1, ADR 0004), `false` = normal.
+    fn set_low_memory(&mut self, tab: TabId, low: bool) -> Result<(), EngineError>;
+    /// Starts suspending a hidden view (tier 2); completes with `SuspendCompleted`.
+    fn try_suspend(&mut self, tab: TabId) -> Result<(), EngineError>;
+    /// Wakes a suspended view; harmless if it isn't suspended.
+    fn resume(&mut self, tab: TabId) -> Result<(), EngineError>;
+    fn set_muted(&mut self, tab: TabId, muted: bool) -> Result<(), EngineError>;
     /// Must be called when the host window moves so popups and IME position correctly.
     fn parent_window_moved(&mut self);
     /// Closes every view and releases the engine; safe to call more than once.
@@ -112,6 +119,16 @@ pub enum EngineEvent {
     FocusLeavingPage {
         tab: TabId,
         forward: bool,
+    },
+    /// Result of `try_suspend`; `false` means the page refused (e.g. it became busy).
+    SuspendCompleted {
+        tab: TabId,
+        suspended: bool,
+    },
+    /// The page started or stopped playing audio (also reported while muted).
+    AudioChanged {
+        tab: TabId,
+        playing: bool,
     },
     /// The whole engine process group died; every view is gone.
     BrowserProcessExited,

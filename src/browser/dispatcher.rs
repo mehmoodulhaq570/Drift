@@ -15,8 +15,11 @@ use super::{
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
     models::{LoadOutcome, Rect, TabId},
-    performance::policy::TabResourceInfo,
-    tabs::manager::{NEW_TAB_URL, TabManager, ViewState},
+    performance::policy::{TabAction, TabResourceInfo},
+    tabs::{
+        lifecycle::{self, EngineAction, Lifecycle, Trigger},
+        manager::{NEW_TAB_URL, TabManager},
+    },
 };
 
 /// What the window has to do after a command or event. Applied in order by the app.
@@ -144,7 +147,7 @@ impl Dispatcher {
                 id: tab.id,
                 is_active: active == Some(tab.id),
                 is_pinned: false,
-                is_audible: false,
+                is_audible: tab.audible,
                 is_capturing: false,
                 is_loading: tab.loading,
                 has_unsaved_input: false,
@@ -160,8 +163,118 @@ impl Dispatcher {
     fn ready_active(&self) -> Option<TabId> {
         self.tabs
             .active()
-            .filter(|t| t.view == ViewState::Ready)
+            .filter(|t| t.lifecycle == Lifecycle::Active)
             .map(|t| t.id)
+    }
+
+    // ---- Lifecycle -----------------------------------------------------------------------
+
+    /// Moves a tab through the lifecycle state machine and performs the engine actions.
+    /// Returns false for an invalid transition (logged, state unchanged).
+    fn transition(&mut self, id: TabId, trigger: Trigger) -> bool {
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return false;
+        };
+        let from = tab.lifecycle;
+        let (next, actions) = match lifecycle::transition(from, trigger) {
+            Ok(step) => step,
+            Err(e) => {
+                warn!(tab = ?id, "{e}");
+                return false;
+            }
+        };
+        tab.lifecycle = next;
+        if next == Lifecycle::Discarded && from != Lifecycle::Discarded {
+            // The page reloads from its URL when the tab is next shown.
+            tab.pending = Some(tab.url.clone());
+            tab.loading = false;
+            tab.navigation = None;
+        }
+        if next != from {
+            if next.is_resting() || from.is_resting() {
+                info!(tab = ?id, ?from, to = ?next, ?trigger, "tab lifecycle");
+                self.effects.push(Effect::Repaint);
+            } else {
+                debug!(tab = ?id, ?from, to = ?next, ?trigger, "tab lifecycle");
+            }
+        }
+        for action in actions {
+            self.perform(id, action);
+        }
+        true
+    }
+
+    fn perform(&mut self, id: TabId, action: EngineAction) {
+        let bounds = self.view_bounds;
+        match action {
+            EngineAction::CreateView => {
+                if let Err(e) = self.engine.create_view(id, bounds) {
+                    // Retried on the next activation (or when the engine reports Ready).
+                    if !matches!(e, EngineError::NotReady) {
+                        warn!(error = %e, tab = ?id, "create view failed");
+                    }
+                    if let Some(tab) = self.tabs.get_mut(id) {
+                        tab.lifecycle = Lifecycle::NotCreated;
+                    }
+                }
+            }
+            EngineAction::Show => {
+                self.warn_on_err(id, "resize view", |e, tab| e.set_bounds(tab, bounds));
+                self.warn_on_err(id, "show view", |e, tab| e.set_visible(tab, true));
+                self.effects.push(Effect::FocusPage { force: false });
+            }
+            EngineAction::Hide => {
+                self.warn_on_err(id, "hide view", |e, tab| e.set_visible(tab, false));
+            }
+            EngineAction::SetLowMemory(low) => {
+                self.warn_on_err(id, "set memory target", |e, tab| e.set_low_memory(tab, low));
+            }
+            EngineAction::TrySuspend => {
+                if let Err(e) = self.engine.try_suspend(id) {
+                    warn!(error = %e, tab = ?id, "suspend failed");
+                    self.transition(id, Trigger::SuspendFailed);
+                }
+            }
+            EngineAction::Resume => self.warn_on_err(id, "resume", |e, tab| e.resume(tab)),
+            EngineAction::CloseView => self.engine.destroy_view(id),
+        }
+    }
+
+    /// Executes the resource policy's decisions (ADR 0004/0005). The policy only proposes;
+    /// the lifecycle decides what is valid, so repeated or stale decisions are no-ops.
+    pub fn apply_policy(&mut self, decisions: &[(TabId, TabAction)]) {
+        for &(id, action) in decisions {
+            if self.tabs.active_id() == Some(id) {
+                continue;
+            }
+            let trigger = match action {
+                TabAction::KeepAlive => continue,
+                TabAction::ReduceMemory => Trigger::ReduceMemory,
+                TabAction::Suspend => Trigger::Suspend,
+                TabAction::Discard => Trigger::Discard,
+            };
+            self.transition(id, trigger);
+        }
+    }
+
+    /// Applies one tier to every background tab at once — benchmarks and tests only (`DRIFT_DEV_COMMANDS`).
+    pub fn apply_to_background(&mut self, action: TabAction) {
+        let active = self.tabs.active_id();
+        let decisions: Vec<(TabId, TabAction)> = self
+            .tabs
+            .iter()
+            .filter(|t| Some(t.id) != active)
+            .map(|t| (t.id, action))
+            .collect();
+        self.apply_policy(&decisions);
+    }
+
+    /// How many tabs are asleep or discarded (the "N sleeping" pill).
+    pub fn resting_tabs(&self) -> usize {
+        self.tabs
+            .iter()
+            .filter(|t| t.lifecycle.is_resting())
+            .count()
     }
 
     // ---- Commands ------------------------------------------------------------------------
@@ -209,6 +322,48 @@ impl Dispatcher {
                     self.close_tab(id);
                 }
             }
+            Command::CloseOtherTabs(keep) => {
+                let others: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .map(|t| t.id)
+                    .filter(|&id| id != keep)
+                    .collect();
+                self.activate_tab(keep);
+                for id in others {
+                    self.close_tab(id);
+                }
+            }
+            Command::CloseTabsToTheRight(id) => {
+                let Some(index) = self.tabs.index_of(id) else {
+                    return;
+                };
+                let right: Vec<TabId> = self.tabs.iter().skip(index + 1).map(|t| t.id).collect();
+                for id in right {
+                    self.close_tab(id);
+                }
+            }
+            Command::ReopenClosedTab => {
+                if let Some(id) = self.tabs.reopen_closed() {
+                    info!(tab = ?id, "closed tab reopened");
+                    self.activate_tab(id);
+                }
+            }
+            Command::DuplicateTab(id) => {
+                if let Some(url) = self.tabs.get(id).map(|t| t.url.clone()) {
+                    let copy = self.tabs.open_after(id, url);
+                    self.activate_tab(copy);
+                }
+            }
+            Command::ReloadTab(id) => {
+                if active == Some(id) {
+                    self.execute(Command::Reload {
+                        bypass_cache: false,
+                    });
+                } else if self.tabs.get(id).is_some_and(|t| t.lifecycle.has_view()) {
+                    self.warn_on_err(id, "reload", |e, tab| e.reload(tab, false));
+                }
+            }
             Command::ActivateTab(id) => self.activate_tab(id),
             Command::CycleTab(offset) => {
                 if let Some(id) = self.tabs.neighbor(offset) {
@@ -224,6 +379,22 @@ impl Dispatcher {
                 if let Some(id) = self.tabs.last() {
                     self.activate_tab(id);
                 }
+            }
+            Command::SleepTab(id) => {
+                if active != Some(id) {
+                    self.transition(id, Trigger::Suspend);
+                }
+            }
+            Command::ToggleMute(id) => {
+                let Some(tab) = self.tabs.get_mut(id) else {
+                    return;
+                };
+                tab.muted = !tab.muted;
+                let muted = tab.muted;
+                if tab.lifecycle.has_view() {
+                    self.warn_on_err(id, "mute", |e, tab| e.set_muted(tab, muted));
+                }
+                self.effects.push(Effect::Repaint);
             }
             Command::ToggleFullscreen => self.effects.push(Effect::ToggleFullscreen),
             Command::OpenMenu => self.effects.push(Effect::OpenMenu),
@@ -243,7 +414,7 @@ impl Dispatcher {
         match self.engine.adopt_new_window(request, id, self.view_bounds) {
             Ok(()) => {
                 if let Some(tab) = self.tabs.get_mut(id) {
-                    tab.view = ViewState::Creating;
+                    tab.lifecycle = Lifecycle::Creating;
                     // The page navigates its popup itself.
                     tab.pending = None;
                 }
@@ -259,13 +430,8 @@ impl Dispatcher {
         if self.tabs.active_id() == Some(id) {
             return;
         }
-        if let Some(previous) = self.tabs.activate(id, Instant::now())
-            && self
-                .tabs
-                .get(previous)
-                .is_some_and(|t| t.view == ViewState::Ready)
-        {
-            self.warn_on_err(previous, "hide view", |e, tab| e.set_visible(tab, false));
+        if let Some(previous) = self.tabs.activate(id, Instant::now()) {
+            self.transition(previous, Trigger::Deactivate);
         }
         self.effects.push(Effect::SyncAddress { force: true });
         if self.tabs.active().is_some_and(|t| t.is_new_tab_page()) {
@@ -305,24 +471,12 @@ impl Dispatcher {
         let Some(tab) = self.tabs.active() else {
             return;
         };
-        let (id, view, bounds) = (tab.id, tab.view, self.view_bounds);
-        match view {
-            ViewState::Ready => {
-                self.warn_on_err(id, "resize view", |e, tab| e.set_bounds(tab, bounds));
-                self.warn_on_err(id, "show view", |e, tab| e.set_visible(tab, true));
-                self.effects.push(Effect::FocusPage { force: false });
-            }
-            ViewState::NotCreated => match self.engine.create_view(id, bounds) {
-                Ok(()) => {
-                    if let Some(tab) = self.tabs.get_mut(id) {
-                        tab.view = ViewState::Creating;
-                    }
-                }
-                // Retried when the engine reports Ready.
-                Err(EngineError::NotReady) => {}
-                Err(e) => warn!(error = %e, tab = ?id, "create view failed"),
-            },
-            ViewState::Creating => {}
+        let (id, lifecycle) = (tab.id, tab.lifecycle);
+        if lifecycle == Lifecycle::Active {
+            // Already visible (e.g. after closing a tab): make sure it fits and shows.
+            self.perform(id, EngineAction::Show);
+        } else {
+            self.transition(id, Trigger::Activate);
         }
         self.sync_window_title();
         self.effects.push(Effect::Repaint);
@@ -334,7 +488,7 @@ impl Dispatcher {
             return;
         };
         tab.url = url.clone();
-        if tab.view != ViewState::Ready {
+        if !tab.lifecycle.has_view() {
             tab.pending = Some(url);
             return;
         }
@@ -475,6 +629,22 @@ impl Dispatcher {
                     },
                 );
             }
+            EngineEvent::SuspendCompleted { tab, suspended } => {
+                let sleeping = self
+                    .tabs
+                    .get(tab)
+                    .is_some_and(|t| t.lifecycle == Lifecycle::Sleeping);
+                if !suspended && sleeping {
+                    debug!(?tab, "the page declined to suspend");
+                    self.transition(tab, Trigger::SuspendFailed);
+                }
+            }
+            EngineEvent::AudioChanged { tab, playing } => {
+                if let Some(t) = self.tabs.get_mut(tab) {
+                    t.audible = playing;
+                    self.effects.push(Effect::Repaint);
+                }
+            }
             EngineEvent::FocusLeavingPage { tab, forward } => {
                 if self.tabs.active_id() == Some(tab) {
                     self.effects.push(Effect::FocusToolbar { forward });
@@ -491,21 +661,27 @@ impl Dispatcher {
     }
 
     fn on_view_ready(&mut self, id: TabId) {
+        let active = self.tabs.active_id() == Some(id);
         let Some(tab) = self.tabs.get_mut(id) else {
             // The tab was closed while its view was being created.
             debug!(tab = ?id, "view ready for a closed tab; destroying it");
             self.engine.destroy_view(id);
             return;
         };
-        tab.view = ViewState::Ready;
         let pending = tab.pending.take();
+        let muted = tab.muted;
         if !self.first_view_logged {
             self.first_view_logged = true;
             info!(ms = self.started.elapsed().as_millis(), "first view ready");
         }
+        self.transition(id, Trigger::ViewReady { active });
         info!(tab = ?id, views = self.live_views(), "view ready");
-        if self.tabs.active_id() == Some(id) {
-            self.show_active();
+        if muted {
+            self.warn_on_err(id, "mute", |e, tab| e.set_muted(tab, true));
+        }
+        if active {
+            self.sync_window_title();
+            self.effects.push(Effect::Repaint);
         }
         if let Some(url) = pending {
             self.load(id, url);
@@ -516,11 +692,11 @@ impl Dispatcher {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
-        tab.view = ViewState::NotCreated;
         // A popup that couldn't be adopted loads its URL in a normal view instead.
         if tab.pending.is_none() {
             tab.pending = Some(tab.url.clone());
         }
+        self.transition(id, Trigger::ViewFailed);
         if self.live_views() == 0 {
             // Nothing works without views; the engine itself is broken.
             self.fatal(format!("Drift couldn't open a tab: {message}"));
@@ -530,10 +706,7 @@ impl Dispatcher {
     }
 
     fn live_views(&self) -> usize {
-        self.tabs
-            .iter()
-            .filter(|t| t.view == ViewState::Ready)
-            .count()
+        self.tabs.iter().filter(|t| t.lifecycle.has_view()).count()
     }
 
     /// A tab's URL, title or loading state changed: refresh what shows it.
@@ -553,9 +726,13 @@ impl Dispatcher {
                 self.engine = engine;
                 // Every view is gone. The active tab gets a new one when the engine is Ready;
                 // the others when they are next shown.
+                let ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+                for id in ids {
+                    self.transition(id, Trigger::EngineLost);
+                }
                 for tab in self.tabs.iter_mut() {
-                    tab.view = ViewState::NotCreated;
                     tab.loading = false;
+                    tab.audible = false;
                     tab.navigation = None;
                     tab.showing_error = false;
                     tab.expect_error_page = false;
@@ -937,5 +1114,219 @@ mod tests {
         let info = d.resource_info(Instant::now());
         assert_eq!(info.len(), 2);
         assert!(!info[0].is_active && info[1].is_active);
+    }
+
+    /// Tab 1 is a background tab with a live view; tab 2 (new-tab page) is active.
+    fn with_background_tab() -> (Dispatcher, FakeEngine) {
+        let (mut d, engine) = running();
+        d.execute(Command::NewTab);
+        d.handle(EngineEvent::ViewReady(TabId(2)));
+        engine.take_calls();
+        d.take_effects();
+        (d, engine)
+    }
+
+    fn lifecycle_of(d: &Dispatcher, id: TabId) -> Lifecycle {
+        d.tabs().get(id).expect("tab").lifecycle
+    }
+
+    #[test]
+    fn policy_tiers_are_executed_once_each() {
+        let (mut d, engine) = with_background_tab();
+        d.apply_policy(&[(TabId(1), TabAction::ReduceMemory)]);
+        assert_eq!(
+            engine.take_calls(),
+            vec![Call::SetLowMemory(TabId(1), true)]
+        );
+        d.apply_policy(&[(TabId(1), TabAction::ReduceMemory)]);
+        assert!(
+            engine.take_calls().is_empty(),
+            "repeated decision is a no-op"
+        );
+
+        d.apply_policy(&[(TabId(1), TabAction::Suspend)]);
+        assert_eq!(engine.take_calls(), vec![Call::TrySuspend(TabId(1))]);
+        assert_eq!(lifecycle_of(&d, TabId(1)), Lifecycle::Sleeping);
+        assert_eq!(d.resting_tabs(), 1);
+        d.apply_policy(&[(TabId(1), TabAction::Suspend)]);
+        assert!(engine.take_calls().is_empty());
+    }
+
+    #[test]
+    fn a_sleeping_tab_resumes_with_its_page_intact() {
+        let (mut d, engine) = with_background_tab();
+        d.execute(Command::SleepTab(TabId(1)));
+        engine.take_calls();
+        d.execute(Command::ActivateTab(TabId(1)));
+        assert_eq!(
+            engine.take_calls(),
+            vec![
+                Call::SetVisible(TabId(2), false),
+                Call::Resume(TabId(1)),
+                Call::SetLowMemory(TabId(1), false),
+                Call::SetBounds(TabId(1), BOUNDS),
+                Call::SetVisible(TabId(1), true),
+            ]
+        );
+        // No reload: the page state survives sleep.
+        assert_eq!(lifecycle_of(&d, TabId(1)), Lifecycle::Active);
+        assert_eq!(d.resting_tabs(), 0);
+    }
+
+    #[test]
+    fn a_discarded_tab_reloads_its_url() {
+        let (mut d, engine) = with_background_tab();
+        d.apply_policy(&[(TabId(1), TabAction::Discard)]);
+        assert_eq!(engine.take_calls(), vec![Call::DestroyView(TabId(1))]);
+        assert_eq!(lifecycle_of(&d, TabId(1)), Lifecycle::Discarded);
+
+        d.execute(Command::ActivateTab(TabId(1)));
+        assert!(engine.take_calls().contains(&Call::CreateView(TabId(1))));
+        d.handle(EngineEvent::ViewReady(TabId(1)));
+        assert!(
+            engine
+                .take_calls()
+                .contains(&Call::Navigate(TabId(1), "https://start.test/".into()))
+        );
+    }
+
+    #[test]
+    fn the_policy_never_touches_the_active_tab() {
+        let (mut d, engine) = with_background_tab();
+        for action in [
+            TabAction::ReduceMemory,
+            TabAction::Suspend,
+            TabAction::Discard,
+        ] {
+            d.apply_policy(&[(TabId(2), action)]);
+        }
+        d.execute(Command::SleepTab(TabId(2)));
+        assert!(engine.take_calls().is_empty());
+        assert_eq!(lifecycle_of(&d, TabId(2)), Lifecycle::Active);
+    }
+
+    #[test]
+    fn a_refused_suspend_leaves_the_tab_in_the_background() {
+        let (mut d, _engine) = with_background_tab();
+        d.execute(Command::SleepTab(TabId(1)));
+        d.handle(EngineEvent::SuspendCompleted {
+            tab: TabId(1),
+            suspended: false,
+        });
+        assert_eq!(
+            lifecycle_of(&d, TabId(1)),
+            Lifecycle::Background { reduced: false }
+        );
+        // A late success report changes nothing.
+        d.handle(EngineEvent::SuspendCompleted {
+            tab: TabId(1),
+            suspended: true,
+        });
+        assert_eq!(
+            lifecycle_of(&d, TabId(1)),
+            Lifecycle::Background { reduced: false }
+        );
+    }
+
+    #[test]
+    fn an_audible_tab_is_never_put_to_sleep_by_the_policy() {
+        use crate::{
+            models::ResourcePreferences,
+            performance::{
+                policy::{self, ModeTimings},
+                pressure::MemoryPressure,
+            },
+        };
+        let (mut d, engine) = with_background_tab();
+        d.handle(EngineEvent::AudioChanged {
+            tab: TabId(1),
+            playing: true,
+        });
+        let prefs = ResourcePreferences::default();
+        let timings = ModeTimings::for_mode(prefs.mode, false);
+        // An hour later, under every pressure level.
+        let later = Instant::now() + Duration::from_secs(3600);
+        for pressure in [
+            MemoryPressure::Normal,
+            MemoryPressure::Elevated,
+            MemoryPressure::High,
+        ] {
+            let plan = policy::plan(&prefs, &timings, pressure, &d.resource_info(later));
+            d.apply_policy(&plan);
+        }
+        assert!(engine.take_calls().is_empty());
+        assert_eq!(
+            lifecycle_of(&d, TabId(1)),
+            Lifecycle::Background { reduced: false }
+        );
+
+        // Once the audio stops, the same idle time puts it to sleep.
+        d.handle(EngineEvent::AudioChanged {
+            tab: TabId(1),
+            playing: false,
+        });
+        let plan = policy::plan(
+            &prefs,
+            &timings,
+            MemoryPressure::Normal,
+            &d.resource_info(later),
+        );
+        d.apply_policy(&plan);
+        assert_eq!(lifecycle_of(&d, TabId(1)), Lifecycle::Sleeping);
+    }
+
+    #[test]
+    fn mute_applies_now_and_to_a_view_created_later() {
+        let (mut d, engine) = with_background_tab();
+        d.execute(Command::ToggleMute(TabId(1)));
+        assert_eq!(engine.take_calls(), vec![Call::SetMuted(TabId(1), true)]);
+        d.execute(Command::ToggleMute(TabId(1)));
+        assert_eq!(engine.take_calls(), vec![Call::SetMuted(TabId(1), false)]);
+
+        // Muted while discarded: the new view starts muted.
+        d.apply_policy(&[(TabId(1), TabAction::Discard)]);
+        d.execute(Command::ToggleMute(TabId(1)));
+        d.execute(Command::ActivateTab(TabId(1)));
+        engine.take_calls();
+        d.handle(EngineEvent::ViewReady(TabId(1)));
+        assert!(
+            engine
+                .take_calls()
+                .contains(&Call::SetMuted(TabId(1), true))
+        );
+    }
+
+    #[test]
+    fn engine_loss_keeps_discarded_tabs_discarded() {
+        let (mut d, _engine) = with_background_tab();
+        d.execute(Command::NewTab);
+        d.apply_policy(&[(TabId(1), TabAction::Discard)]);
+        d.handle(EngineEvent::BrowserProcessExited);
+        assert_eq!(lifecycle_of(&d, TabId(1)), Lifecycle::Discarded);
+        assert_eq!(lifecycle_of(&d, TabId(2)), Lifecycle::NotCreated);
+    }
+
+    #[test]
+    fn reopen_duplicate_and_bulk_close() {
+        let (mut d, _engine) = running();
+        d.execute(Command::NewTab);
+        d.execute(Command::NewTab);
+        d.execute(Command::CloseTab(TabId(2)));
+        d.execute(Command::ReopenClosedTab);
+        let reopened = active(&d);
+        assert_eq!(d.tabs().index_of(reopened), Some(1));
+        assert_eq!(d.tabs().get(reopened).unwrap().url, NEW_TAB_URL);
+
+        d.execute(Command::DuplicateTab(TabId(1)));
+        let copy = active(&d);
+        assert_eq!(d.tabs().index_of(copy), Some(1));
+        assert_eq!(d.tabs().get(copy).unwrap().url, "https://start.test/");
+
+        // [1, copy, reopened, 3]: close to the right of the copy, then all others.
+        d.execute(Command::CloseTabsToTheRight(copy));
+        assert_eq!(d.tabs().len(), 2);
+        d.execute(Command::CloseOtherTabs(TabId(1)));
+        assert_eq!(d.tabs().len(), 1);
+        assert_eq!(active(&d), TabId(1));
     }
 }
