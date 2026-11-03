@@ -28,6 +28,7 @@ dependencies = [
  "tracing-subscriber",
  "webview2-com",
  "windows",
+ "windows-numerics",
 ]
 
 [[package]]

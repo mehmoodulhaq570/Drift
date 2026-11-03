@@ -6,7 +6,7 @@ mod keys;
 mod navigation;
 mod resource;
 
-pub use geometry::Rect;
+pub use geometry::{Color, Rect, RectF};
 pub use ids::TabId;
 pub use keys::{KeyChord, KeyDisposition};
 pub use navigation::{LoadOutcome, NavError};

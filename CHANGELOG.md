@@ -7,6 +7,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Custom window frame (ADR 0001): tabs in the title bar over Mica (solid fallback on Windows 10),
+  Drift-drawn minimize/maximize/close buttons with Snap Layouts, native resize borders, and the window menu
+  on right-click of the title bar and Alt+Space. Follows the Windows light/dark setting.
+- Direct2D/DirectWrite chrome renderer; design tokens v2 in `src/ui/theme.rs`.
+- Multiple tabs: tab pills with active/hover states, close button, loading spinner, D-Wake logo,
+  new-tab (+) button, middle-click to close, overflow shrink that keeps the active tab visible.
+  Closing the last tab closes the window. A view is created the first time a tab is shown; only the
+  active tab's view is visible.
 - Resource modes — **Performance**, **Balanced (default)**, **Memory Saver** — stored in
   `%LOCALAPPDATA%\Drift\settings.toml` and created with defaults on first run ([ADR 0005](docs/adr/0005-resource-modes.md)).
 - Memory monitor: samples memory load, commit charge and Windows' low-memory signal every 5 seconds.

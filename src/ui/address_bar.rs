@@ -3,10 +3,11 @@
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
+        Foundation::{COLORREF, HWND, LPARAM, WPARAM},
         Graphics::Gdi::{
-            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, DeleteObject,
-            FF_SWISS, FW_NORMAL, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+            DeleteObject, FF_SWISS, FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
+            OUT_DEFAULT_PRECIS, SetBkColor, SetTextColor,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -18,8 +19,8 @@ use windows::{
     core::{HSTRING, Result, w},
 };
 
-use super::layout::scale;
-use crate::models::Rect;
+use super::{layout::scale, theme::Palette};
+use crate::models::{Color, Rect};
 
 const FONT_SIZE_DIP: i32 = 14;
 const TEXT_MARGIN_DIP: i32 = 8;
@@ -27,15 +28,25 @@ const TEXT_MARGIN_DIP: i32 = 8;
 pub struct AddressBar {
     hwnd: HWND,
     font: HFONT,
+    background: HBRUSH,
+    colors: (COLORREF, COLORREF),
+}
+
+/// GDI color for an opaque token color.
+fn colorref(c: Color) -> COLORREF {
+    let channel = |v: f32| (v * 255.0).round() as u32;
+    COLORREF(channel(c.r) | (channel(c.g) << 8) | (channel(c.b) << 16))
 }
 
 impl AddressBar {
-    pub fn create(parent: HWND, dpi: u32) -> Result<Self> {
+    pub fn create(parent: HWND, dpi: u32, palette: &Palette) -> Result<Self> {
         // SAFETY: standard child-control creation on the UI thread; strings are static.
         let hwnd = unsafe {
             let instance = GetModuleHandleW(None)?.into();
             CreateWindowExW(
-                WS_EX_CLIENTEDGE,
+                // Layered (opaque): GDI writes zero alpha, which DWM would composite as
+                // see-through over the Mica frame. A layered child gets its own opaque surface.
+                WS_EX_CLIENTEDGE | WS_EX_LAYERED,
                 w!("EDIT"),
                 w!(""),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
@@ -49,8 +60,9 @@ impl AddressBar {
                 None,
             )?
         };
-        // SAFETY: the cue text is a static wide string; the control copies it.
+        // SAFETY: hwnd is our new control; the cue text is a static wide string it copies.
         unsafe {
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
             SendMessageW(
                 hwnd,
                 EM_SETCUEBANNER,
@@ -61,9 +73,37 @@ impl AddressBar {
         let mut bar = Self {
             hwnd,
             font: HFONT::default(),
+            background: HBRUSH::default(),
+            colors: (COLORREF::default(), COLORREF::default()),
         };
         bar.set_dpi(dpi);
+        bar.set_palette(palette);
         Ok(bar)
+    }
+
+    /// Colors the field from the theme.
+    pub fn set_palette(&mut self, palette: &Palette) {
+        self.colors = (colorref(palette.text_primary), colorref(palette.input));
+        // SAFETY: the new brush is owned by self; the old one is deleted after replacement and
+        // the control repaints with the new one.
+        unsafe {
+            let brush = CreateSolidBrush(self.colors.1);
+            let old = std::mem::replace(&mut self.background, brush);
+            if !old.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(old.0));
+            }
+            let _ = InvalidateRect(Some(self.hwnd), None, true);
+        }
+    }
+
+    /// Answers `WM_CTLCOLOREDIT` for this control: sets text colors and returns the background.
+    pub fn ctl_color(&self, hdc: HDC) -> HBRUSH {
+        // SAFETY: hdc is the control's device context for the current paint.
+        unsafe {
+            SetTextColor(hdc, self.colors.0);
+            SetBkColor(hdc, self.colors.1);
+        }
+        self.background
     }
 
     pub fn hwnd(&self) -> HWND {
@@ -147,9 +187,11 @@ impl AddressBar {
 
 impl Drop for AddressBar {
     fn drop(&mut self) {
-        if !self.font.is_invalid() {
-            // SAFETY: the font is owned by self; the control is destroyed with its parent.
-            let _ = unsafe { DeleteObject(HGDIOBJ(self.font.0)) };
+        for object in [HGDIOBJ(self.font.0), HGDIOBJ(self.background.0)] {
+            if !object.is_invalid() {
+                // SAFETY: font and brush are owned by self; the control dies with its parent.
+                let _ = unsafe { DeleteObject(object) };
+            }
         }
     }
 }

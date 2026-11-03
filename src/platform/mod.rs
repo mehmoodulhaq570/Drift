@@ -1,6 +1,7 @@
 //! Thin, safe wrappers over the Win32 APIs Drift needs. All `unsafe` Win32 calls outside the
 //! engine live here.
 
+pub mod canvas;
 pub mod clock;
 pub mod keyboard;
 pub mod paths;

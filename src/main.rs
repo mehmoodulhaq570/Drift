@@ -11,6 +11,7 @@ mod models;
 mod performance;
 mod platform;
 mod storage;
+mod tabs;
 mod ui;
 
 use std::{process::ExitCode, time::Instant};

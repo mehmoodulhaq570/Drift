@@ -1,0 +1,278 @@
+//! Tab records: create, close, switch. Pure — the app turns the results into engine calls.
+//! A record exists whether or not its tab has a live view (CLAUDE.md: tab record ≠ live view).
+
+use std::time::Instant;
+
+use crate::models::TabId;
+
+/// What a new tab opens until the local new-tab page exists.
+pub const BLANK_URL: &str = "about:blank";
+const NEW_TAB_TITLE: &str = "New Tab";
+
+/// Whether the engine has a view for the tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewState {
+    /// No view yet; one is created the first time the tab is shown.
+    NotCreated,
+    /// `create_view` was called; waiting for `ViewReady`.
+    Creating,
+    Ready,
+}
+
+#[derive(Clone, Debug)]
+pub struct BrowserTab {
+    pub id: TabId,
+    pub title: String,
+    /// Last requested or committed URL; shown in the address bar and used to retry.
+    pub url: String,
+    /// URL to load once the view exists.
+    pub pending: Option<String>,
+    pub view: ViewState,
+    pub loading: bool,
+    /// Set while a Drift error page is shown instead of `url`.
+    pub showing_error: bool,
+    /// The next navigation is our own error page, not a user navigation.
+    pub expect_error_page: bool,
+    /// When the tab last stopped being the active one (`None` while it is active or never was).
+    pub last_active: Option<Instant>,
+}
+
+impl BrowserTab {
+    fn new(id: TabId, url: String) -> Self {
+        Self {
+            id,
+            title: String::new(),
+            url: url.clone(),
+            pending: Some(url),
+            view: ViewState::NotCreated,
+            loading: false,
+            showing_error: false,
+            expect_error_page: false,
+            last_active: None,
+        }
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.url == BLANK_URL
+    }
+
+    /// Title for the tab strip and window: the page title, else its URL; "New Tab" when blank.
+    pub fn display_title(&self) -> &str {
+        if self.is_blank() {
+            NEW_TAB_TITLE
+        } else if self.title.trim().is_empty() {
+            &self.url
+        } else {
+            &self.title
+        }
+    }
+
+    /// Text for the address bar: empty for a blank tab so the user can type straight away.
+    pub fn display_url(&self) -> &str {
+        if self.is_blank() { "" } else { &self.url }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct TabManager {
+    /// In strip order.
+    tabs: Vec<BrowserTab>,
+    active: Option<TabId>,
+    next_id: u64,
+}
+
+impl TabManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends a tab that will load `url`. It is not activated.
+    pub fn open(&mut self, url: String) -> TabId {
+        self.next_id += 1;
+        let id = TabId(self.next_id);
+        self.tabs.push(BrowserTab::new(id, url));
+        id
+    }
+
+    /// Makes `id` the active tab. Returns the previously active tab, if it changed.
+    pub fn activate(&mut self, id: TabId, now: Instant) -> Option<TabId> {
+        if self.active == Some(id) || self.get(id).is_none() {
+            return None;
+        }
+        let previous = self.active.replace(id);
+        if let Some(prev) = previous.and_then(|p| self.get_mut(p)) {
+            prev.last_active = Some(now);
+        }
+        if let Some(tab) = self.get_mut(id) {
+            tab.last_active = None;
+        }
+        previous
+    }
+
+    /// Removes a tab. If it was active, the tab to its right (else left) becomes active and is
+    /// returned as `next_active`.
+    pub fn close(&mut self, id: TabId, now: Instant) -> Option<Closed> {
+        let index = self.index_of(id)?;
+        let tab = self.tabs.remove(index);
+        let mut next_active = None;
+        if self.active == Some(id) {
+            self.active = None;
+            let neighbor = self
+                .tabs
+                .get(index)
+                .or_else(|| index.checked_sub(1).and_then(|i| self.tabs.get(i)))
+                .map(|t| t.id);
+            if let Some(next) = neighbor {
+                self.activate(next, now);
+                next_active = Some(next);
+            }
+        }
+        Some(Closed { tab, next_active })
+    }
+
+    pub fn active_id(&self) -> Option<TabId> {
+        self.active
+    }
+
+    pub fn active(&self) -> Option<&BrowserTab> {
+        self.active.and_then(|id| self.get(id))
+    }
+
+    pub fn get(&self, id: TabId) -> Option<&BrowserTab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: TabId) -> Option<&mut BrowserTab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn index_of(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &BrowserTab> {
+        self.tabs.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut BrowserTab> {
+        self.tabs.iter_mut()
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+}
+
+#[derive(Debug)]
+pub struct Closed {
+    pub tab: BrowserTab,
+    pub next_active: Option<TabId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn manager(n: usize) -> (TabManager, Vec<TabId>) {
+        let mut m = TabManager::new();
+        let ids = (0..n)
+            .map(|i| m.open(format!("https://{i}.test")))
+            .collect();
+        (m, ids)
+    }
+
+    #[test]
+    fn open_assigns_unique_ids_in_order_without_activating() {
+        let (m, ids) = manager(3);
+        assert_eq!(ids, vec![TabId(1), TabId(2), TabId(3)]);
+        assert_eq!(m.active_id(), None);
+        let tab = m.get(TabId(2)).unwrap();
+        assert_eq!(tab.view, ViewState::NotCreated);
+        assert_eq!(tab.pending.as_deref(), Some("https://1.test"));
+    }
+
+    #[test]
+    fn activate_reports_previous_and_stamps_it() {
+        let (mut m, ids) = manager(2);
+        let t0 = Instant::now();
+        assert_eq!(m.activate(ids[0], t0), None);
+        let t1 = t0 + Duration::from_secs(5);
+        assert_eq!(m.activate(ids[1], t1), Some(ids[0]));
+        assert_eq!(m.get(ids[0]).unwrap().last_active, Some(t1));
+        assert_eq!(m.get(ids[1]).unwrap().last_active, None);
+        // Re-activating the active tab is a no-op.
+        assert_eq!(m.activate(ids[1], t1), None);
+        // Unknown tabs are ignored.
+        assert_eq!(m.activate(TabId(99), t1), None);
+        assert_eq!(m.active_id(), Some(ids[1]));
+    }
+
+    #[test]
+    fn closing_the_active_tab_activates_its_right_neighbor() {
+        let (mut m, ids) = manager(3);
+        let now = Instant::now();
+        m.activate(ids[1], now);
+        let closed = m.close(ids[1], now).unwrap();
+        assert_eq!(closed.tab.id, ids[1]);
+        assert_eq!(closed.next_active, Some(ids[2]));
+        assert_eq!(m.active_id(), Some(ids[2]));
+    }
+
+    #[test]
+    fn closing_the_last_tab_in_the_strip_activates_its_left_neighbor() {
+        let (mut m, ids) = manager(3);
+        let now = Instant::now();
+        m.activate(ids[2], now);
+        assert_eq!(m.close(ids[2], now).unwrap().next_active, Some(ids[1]));
+    }
+
+    #[test]
+    fn closing_a_background_tab_keeps_the_active_one() {
+        let (mut m, ids) = manager(3);
+        let now = Instant::now();
+        m.activate(ids[0], now);
+        assert_eq!(m.close(ids[2], now).unwrap().next_active, None);
+        assert_eq!(m.active_id(), Some(ids[0]));
+        assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn closing_the_only_tab_leaves_none_active() {
+        let (mut m, ids) = manager(1);
+        let now = Instant::now();
+        m.activate(ids[0], now);
+        assert_eq!(m.close(ids[0], now).unwrap().next_active, None);
+        assert!(m.is_empty());
+        assert_eq!(m.active_id(), None);
+        assert!(m.close(ids[0], now).is_none());
+    }
+
+    #[test]
+    fn blank_tabs_display_as_new_tab_with_an_empty_address() {
+        let mut m = TabManager::new();
+        let id = m.open(BLANK_URL.into());
+        let tab = m.get_mut(id).unwrap();
+        tab.title = "about:blank".into();
+        assert_eq!(tab.display_title(), "New Tab");
+        assert_eq!(tab.display_url(), "");
+        tab.url = "https://example.com/".into();
+        tab.title = "  ".into();
+        assert_eq!(tab.display_title(), "https://example.com/");
+        tab.title = "Example Domain".into();
+        assert_eq!(tab.display_title(), "Example Domain");
+        assert_eq!(tab.display_url(), "https://example.com/");
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let (mut m, ids) = manager(1);
+        m.close(ids[0], Instant::now());
+        assert_eq!(m.open("about:blank".into()), TabId(2));
+    }
+}

@@ -10,8 +10,12 @@ use crate::models::{KeyChord, LoadOutcome, Rect, TabId};
 /// Operations Drift needs from a rendering engine. All calls happen on the UI thread;
 /// results of asynchronous work arrive later as [`EngineEvent`]s.
 pub trait Engine {
-    /// Starts creating a view for `tab`; completes with `ViewReady` or `ViewFailed`.
+    /// Starts creating a hidden view for `tab`; completes with `ViewReady` or `ViewFailed`.
     fn create_view(&mut self, tab: TabId, bounds: Rect) -> Result<(), EngineError>;
+    /// Closes the tab's view and releases its processes' share of memory. A no-op without a view.
+    fn destroy_view(&mut self, tab: TabId);
+    /// Shows or hides the tab's view. Only the active tab's view is visible.
+    fn set_visible(&mut self, tab: TabId, visible: bool) -> Result<(), EngineError>;
     fn navigate(&mut self, tab: TabId, url: &str) -> Result<(), EngineError>;
     /// Shows Drift-generated HTML (error pages) without changing the tab's URL.
     fn show_html(&mut self, tab: TabId, html: &str) -> Result<(), EngineError>;

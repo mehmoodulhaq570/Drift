@@ -141,6 +141,24 @@ impl Engine for WebView2Engine {
         Ok(())
     }
 
+    fn destroy_view(&mut self, tab: TabId) {
+        // Release the borrow before calling into WebView2 (ADR 0003).
+        let view = self.shared.borrow_mut().views.remove(&tab);
+        if let Some(view) = view {
+            // SAFETY: UI-thread call; the controller is dropped right after.
+            if let Err(e) = unsafe { view.controller.Close() } {
+                tracing::debug!(error = %e, ?tab, "closing controller failed (already gone?)");
+            }
+        }
+    }
+
+    fn set_visible(&mut self, tab: TabId, visible: bool) -> std::result::Result<(), EngineError> {
+        let view = self.view(tab)?;
+        // SAFETY: UI-thread call on a live controller.
+        unsafe { view.controller.SetIsVisible(visible)? };
+        Ok(())
+    }
+
     fn navigate(&mut self, tab: TabId, url: &str) -> std::result::Result<(), EngineError> {
         let view = self.view(tab)?;
         // SAFETY: UI-thread call on a live webview.
@@ -271,7 +289,8 @@ fn attach(
     // SAFETY: all calls happen on the UI thread on objects created for this tab.
     unsafe {
         controller.SetBounds(to_rect(bounds))?;
-        controller.SetIsVisible(true)?;
+        // The app shows the view if its tab is (still) the active one.
+        controller.SetIsVisible(false)?;
         let webview = controller.CoreWebView2()?;
         let settings = webview.Settings()?;
         settings.SetAreDevToolsEnabled(cfg!(debug_assertions))?;

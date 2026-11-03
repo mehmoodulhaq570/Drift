@@ -1,7 +1,7 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-02 · **Version:** 0.1.0 · **Current milestone:** MVP 0.2 (not started)
+> **Last updated:** 2026-11-03 · **Version:** 0.1.0 · **Current milestone:** MVP 0.2 (in progress — steps 1–4 done)
 
 ## Where we are
 
@@ -10,7 +10,7 @@
 | MVP 0 — Foundations | ✅ Done |
 | MVP 0.1 — Engine Host | ✅ Done (one item open: multi-monitor DPI test) |
 | Resource modes (stages 1–3 of ADR 0005) | ✅ Done — decisions logged, not yet executed |
-| MVP 0.2 — Native browser UI | ⏭️ **Next** |
+| MVP 0.2 — Native browser UI | 🚧 **In progress** — frame, renderer/theme, tab manager, tab strip done |
 | MVP 0.3 – 1.0 | Planned |
 
 ## What we've done
@@ -46,7 +46,10 @@
 - **performance/** memory monitor, pressure classifier, policy, resource manager (pure parts tested).
 - **storage/** `settings.toml` (atomic writes, `.bad` backup).
 - **platform/**, **ui/**, **models/** helpers, address bar, layout, error pages, data types.
-- Tests: **41 unit tests** passing; `cargo clippy -D warnings` clean.
+- **tabs/** `TabManager`: tab records, open/activate/close, neighbor selection (pure, tested).
+- **ui/** (0.2) `theme.rs` (tokens), `tab_strip.rs` (pure layout + hit test), `renderer.rs` (title bar painter).
+  The Direct2D wrapper lives in `platform/canvas.rs` so `unsafe` stays in `platform/`.
+- Tests: **63 unit tests** passing; `cargo clippy -D warnings` clean.
 
 ## Open items from finished work
 
@@ -59,10 +62,14 @@
 
 Goal: build the approved v2 design and support multiple tabs. Acceptance criteria: ARCHITECTURE.md §18.
 
-1. **Custom frame** — port Spike A into `platform/window.rs`: no `WS_SYSMENU`, own window menu, Mica, Snap Layouts.
-2. **Renderer + theme** — `ui/renderer.rs` (Direct2D/DirectWrite) and `ui/theme.rs` mirroring `docs/design/tokens.md`.
-3. **Tab manager** — `tabs/manager.rs`: tab records, create/close/switch, one live view per tab (multi-view engine).
-4. **Tab strip** — tab pills (active, hover, loading spinner, close), new-tab button, overflow shrink, middle-click close.
+1. ✅ **Custom frame** — `platform/window.rs`: no `WS_SYSMENU`, own window menu, Mica, Snap Layouts.
+2. ✅ **Renderer + theme** — `platform/canvas.rs` + `ui/renderer.rs`, `ui/theme.rs` mirroring `docs/design/tokens.md`.
+3. ✅ **Tab manager** — `tabs/manager.rs`; engine gained `destroy_view` / `set_visible` (views start hidden).
+4. ✅ **Tab strip** — pills (active, hover, spinner, close), new-tab button, overflow shrink, middle-click close.
+   Verified: 18 tabs open → 18 views; all closed → 0 views, window closes, no leftover WebView2 processes.
+   Known gaps: favicons (globe placeholder), hidden overflow tabs only reachable once Ctrl+Tab lands (step 8),
+   icons are Segoe Fluent glyphs, not the SVG set; hover/Snap Layouts/dark mode need a manual look.
+   The native address bar is a layered child window: GDI on the Mica frame otherwise renders see-through.
 5. **Toolbar** — back, forward, reload/stop, centered address bar (restyled native EDIT) with site chip, menu button.
 6. **Page card + progress bar** — content inset 8 dip with rounded corners; 2 dip indigo loading bar.
 7. **New-tab page** — local "Where to next?" page via virtual host mapping.

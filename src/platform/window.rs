@@ -1,14 +1,34 @@
+//! Top-level window with Drift's custom frame (ADR 0001): the top band is client area we draw
+//! ourselves, while Windows keeps the left/right/bottom resize borders, the DWM shadow, Aero Snap
+//! and — because we report `HTMAXBUTTON` — the Windows 11 Snap Layouts flyout.
+
 use windows::{
     Win32::{
-        Foundation::{HWND, RECT},
-        Graphics::Gdi::{COLOR_WINDOW, GetSysColorBrush},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::{
+            Dwm::{
+                DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+                DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+            },
+            Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient},
+        },
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+        },
+        UI::{
+            Controls::MARGINS,
+            HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+            Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
+            WindowsAndMessaging::*,
+        },
     },
-    core::{Error, HSTRING, PCWSTR, Result, w},
+    core::{BOOL, Error, HSTRING, PCWSTR, Result, w},
 };
 
-/// Registers the main window class and creates a hidden top-level window.
+use crate::models::Rect;
+
+/// Registers the main window class and creates a hidden top-level window with a custom frame.
 pub fn create_main_window(class: PCWSTR, title: &str, wndproc: WNDPROC) -> Result<HWND> {
     // SAFETY: class/title strings outlive the calls; wndproc is a valid `extern "system"` fn.
     unsafe {
@@ -19,7 +39,6 @@ pub fn create_main_window(class: PCWSTR, title: &str, wndproc: WNDPROC) -> Resul
             lpfnWndProc: wndproc,
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
             lpszClassName: class,
             ..Default::default()
         };
@@ -30,7 +49,9 @@ pub fn create_main_window(class: PCWSTR, title: &str, wndproc: WNDPROC) -> Resul
             WINDOW_EX_STYLE::default(),
             class,
             &HSTRING::from(title),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            // No WS_SYSMENU: with it, DWM paints its own caption buttons under ours (ADR 0001).
+            // We show the window menu ourselves (right-click on the title bar, Alt+Space).
+            WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -41,6 +62,285 @@ pub fn create_main_window(class: PCWSTR, title: &str, wndproc: WNDPROC) -> Resul
             None,
         )
     }
+}
+
+/// Re-runs `WM_NCCALCSIZE` so the custom frame takes effect on an existing window.
+pub fn frame_changed(hwnd: HWND) {
+    // SAFETY: hwnd is a window owned by this thread.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
+/// `WM_NCCALCSIZE` (wparam = TRUE): keeps the standard frame on the left, right and bottom and
+/// gives the top band to the client area.
+pub fn on_nccalcsize(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: for WM_NCCALCSIZE with wparam = TRUE, lparam points to a NCCALCSIZE_PARAMS that
+    // stays valid for the duration of the message.
+    unsafe {
+        let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+        let top = params.rgrc[0].top;
+        let r = DefWindowProcW(hwnd, WM_NCCALCSIZE, wparam, lparam);
+        if r.0 != 0 {
+            return r;
+        }
+        params.rgrc[0].top = top;
+        if is_maximized(hwnd) {
+            // A maximized window overhangs the monitor by the frame thickness.
+            params.rgrc[0].top += resize_border(hwnd);
+        }
+        LRESULT(0)
+    }
+}
+
+/// The caption buttons Drift draws itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+/// What a point in the window is, for `WM_NCHITTEST`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameHit {
+    /// Interactive chrome or web content.
+    Client,
+    /// Empty title-bar space: drag, double-click to maximize, right-click for the window menu.
+    Caption,
+    /// The resize strip along the top edge (the other edges are handled by Windows).
+    TopBorder,
+    Button(CaptionButton),
+}
+
+impl FrameHit {
+    pub fn to_code(self) -> LRESULT {
+        let code = match self {
+            Self::Client => HTCLIENT,
+            Self::Caption => HTCAPTION,
+            Self::TopBorder => HTTOP,
+            Self::Button(CaptionButton::Minimize) => HTMINBUTTON,
+            Self::Button(CaptionButton::Maximize) => HTMAXBUTTON,
+            Self::Button(CaptionButton::Close) => HTCLOSE,
+        };
+        LRESULT(code as isize)
+    }
+
+    /// The caption button for a hit-test code from a `WM_NC*` message's wparam.
+    pub fn button_from_code(code: usize) -> Option<CaptionButton> {
+        match code as u32 {
+            HTMINBUTTON => Some(CaptionButton::Minimize),
+            HTMAXBUTTON => Some(CaptionButton::Maximize),
+            HTCLOSE => Some(CaptionButton::Close),
+            _ => None,
+        }
+    }
+}
+
+/// Lets Windows hit-test its own frame edges first; `None` means the point is in our client area.
+pub fn default_hit_test(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    // SAFETY: default handling of WM_NCHITTEST with the original parameters.
+    let r = unsafe { DefWindowProcW(hwnd, WM_NCHITTEST, wparam, lparam) };
+    (r.0 as u32 != HTCLIENT).then_some(r)
+}
+
+/// Height of the top resize strip in physical pixels.
+pub fn resize_border(hwnd: HWND) -> i32 {
+    let dpi = dpi(hwnd);
+    // SAFETY: GetSystemMetricsForDpi has no preconditions.
+    unsafe {
+        GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+pub fn is_maximized(hwnd: HWND) -> bool {
+    // SAFETY: hwnd is a valid window.
+    unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+pub fn minimize(hwnd: HWND) {
+    // SAFETY: hwnd is a window owned by this thread.
+    let _ = unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+}
+
+pub fn toggle_maximize(hwnd: HWND) {
+    let cmd = if is_maximized(hwnd) {
+        SW_RESTORE
+    } else {
+        SW_MAXIMIZE
+    };
+    // SAFETY: hwnd is a window owned by this thread.
+    let _ = unsafe { ShowWindow(hwnd, cmd) };
+}
+
+/// Asks the window to close through the normal `WM_CLOSE` path.
+pub fn request_close(hwnd: HWND) {
+    post(hwnd, WM_CLOSE);
+}
+
+/// Shows the window menu (Restore, Move, Size, Minimize, Maximize, Close) at a screen point.
+/// Without `WS_SYSMENU`, `GetSystemMenu` returns null, so we build the menu ourselves.
+pub fn show_window_menu(hwnd: HWND, x: i32, y: i32) {
+    // SAFETY: the menu is created, shown modally and destroyed on this thread.
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        let maximized = is_maximized(hwnd);
+        let state = |enabled: bool| if enabled { MF_ENABLED } else { MF_GRAYED };
+        for (id, label, enabled) in [
+            (SC_RESTORE, w!("&Restore"), maximized),
+            (SC_MOVE, w!("&Move"), !maximized),
+            (SC_SIZE, w!("&Size"), !maximized),
+            (SC_MINIMIZE, w!("Mi&nimize"), true),
+            (SC_MAXIMIZE, w!("Ma&ximize"), !maximized),
+        ] {
+            let _ = AppendMenuW(menu, MF_STRING | state(enabled), id as usize, label);
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, SC_CLOSE as usize, w!("&Close\tAlt+F4"));
+        let _ = SetMenuDefaultItem(menu, SC_CLOSE, 0);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            x,
+            y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        if cmd.0 != 0 {
+            let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(cmd.0 as usize), LPARAM(0));
+        }
+    }
+}
+
+/// Shows the window menu below the title bar's top-left corner (for Alt+Space).
+pub fn show_window_menu_at_caption(hwnd: HWND, titlebar_height: i32) {
+    let mut rc = RECT::default();
+    // SAFETY: rc is a valid out-pointer.
+    let _ = unsafe { GetWindowRect(hwnd, &mut rc) };
+    show_window_menu(
+        hwnd,
+        rc.left + resize_border(hwnd),
+        rc.top + titlebar_height,
+    );
+}
+
+/// Whether the system menu key (Alt+Space) produced this `WM_SYSCOMMAND`.
+pub fn is_window_menu_key(wparam: WPARAM, lparam: LPARAM) -> bool {
+    (wparam.0 & 0xFFF0) as u32 == SC_KEYMENU && lparam.0 == ' ' as isize
+}
+
+/// Signed x/y packed into a mouse message's lparam.
+pub fn point_from_lparam(lparam: LPARAM) -> (i32, i32) {
+    (
+        (lparam.0 & 0xFFFF) as i16 as i32,
+        ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+    )
+}
+
+pub fn screen_to_client(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
+    let mut pt = POINT { x, y };
+    // SAFETY: pt is a valid in/out pointer.
+    let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+    (pt.x, pt.y)
+}
+
+/// Requests one `WM_MOUSELEAVE` (or `WM_NCMOUSELEAVE` for the non-client area).
+pub fn track_mouse_leave(hwnd: HWND, nonclient: bool) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: if nonclient {
+            TME_LEAVE | TME_NONCLIENT
+        } else {
+            TME_LEAVE
+        },
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: tme is fully initialised and hwnd belongs to this thread.
+    let _ = unsafe { TrackMouseEvent(&mut tme) };
+}
+
+/// Whether "Choose your app mode" is Dark.
+pub fn system_uses_dark_mode() -> bool {
+    let mut value: u32 = 1;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: value/size point to valid locals of the declared size.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    status.is_ok() && value == 0
+}
+
+/// Extends the DWM frame over the whole client area and requests Mica. Returns whether Mica is on
+/// (false on Windows 10 and early Windows 11, where the chrome paints a solid surface instead).
+pub fn apply_backdrop(hwnd: HWND, dark: bool) -> bool {
+    let dark_flag = BOOL::from(dark);
+    let backdrop = DWMSBT_MAINWINDOW;
+    let margins = MARGINS {
+        cxLeftWidth: -1,
+        cxRightWidth: -1,
+        cyTopHeight: -1,
+        cyBottomHeight: -1,
+    };
+    // SAFETY: attribute pointers reference locals of the exact size passed.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark_flag as *const _ as *const _,
+            size_of::<BOOL>() as u32,
+        );
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &backdrop as *const _ as *const _,
+            size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        )
+        .is_ok()
+    }
+}
+
+/// Validates the window's update region around `paint`, as `WM_PAINT` requires.
+pub fn paint(hwnd: HWND, paint: impl FnOnce()) {
+    let mut ps = PAINTSTRUCT::default();
+    // SAFETY: BeginPaint/EndPaint are paired on the window's own thread.
+    unsafe { BeginPaint(hwnd, &mut ps) };
+    paint();
+    // SAFETY: ps was filled by the BeginPaint above.
+    let _ = unsafe { EndPaint(hwnd, &ps) };
+}
+
+/// Marks `area` (physical pixels; `None` = everything) for repainting.
+pub fn invalidate(hwnd: HWND, area: Option<Rect>) {
+    let rc = area.map(|r| RECT {
+        left: r.x,
+        top: r.y,
+        right: r.right(),
+        bottom: r.bottom(),
+    });
+    // SAFETY: rc, if any, outlives the call; hwnd is a window owned by this thread.
+    let _ = unsafe { InvalidateRect(Some(hwnd), rc.as_ref().map(|r| r as *const RECT), false) };
 }
 
 pub fn show(hwnd: HWND) {
@@ -92,20 +392,18 @@ pub fn apply_suggested_rect(hwnd: HWND, rc: &RECT) {
 
 pub fn post(hwnd: HWND, msg: u32) {
     // SAFETY: posting to our own window; failure only means the window is gone.
-    let _ = unsafe {
-        PostMessageW(
-            Some(hwnd),
-            msg,
-            windows::Win32::Foundation::WPARAM(0),
-            windows::Win32::Foundation::LPARAM(0),
-        )
-    };
+    let _ = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) };
 }
 
-/// Starts a repeating `WM_TIMER` with the given id on the window's thread.
+/// Starts (or restarts) a repeating `WM_TIMER` with the given id on the window's thread.
 pub fn start_timer(hwnd: HWND, id: usize, interval_ms: u32) {
     // SAFETY: hwnd is a window owned by this thread; the timer dies with the window.
     unsafe { SetTimer(Some(hwnd), id, interval_ms, None) };
+}
+
+pub fn stop_timer(hwnd: HWND, id: usize) {
+    // SAFETY: hwnd is a window owned by this thread; killing an absent timer is harmless.
+    let _ = unsafe { KillTimer(Some(hwnd), id) };
 }
 
 pub fn error_dialog(owner: Option<HWND>, text: &str) {
