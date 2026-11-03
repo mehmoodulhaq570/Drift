@@ -10,6 +10,7 @@ mod engine;
 mod models;
 mod performance;
 mod platform;
+mod services;
 mod storage;
 mod tabs;
 mod ui;
@@ -34,13 +35,13 @@ fn main() -> ExitCode {
     }
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Drift starting");
 
-    // `drift.exe <url or search>` opens that; otherwise the home page.
-    let initial_url = std::env::args()
+    // `drift.exe <url or search>` opens that in a new tab after restoring the session.
+    let open_url = std::env::args()
         .nth(1)
         .and_then(|arg| navigation::resolve(&arg, &SearchEngine::GOOGLE).ok())
-        .map_or_else(|| app::HOME_URL.to_owned(), |r| r.into_url());
+        .map(|r| r.into_url());
 
-    match app::run(paths, started, initial_url) {
+    match app::run(paths, started, open_url) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!(error = %e, "startup failed");

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
-    models::{LoadOutcome, Rect, TabId},
+    models::{LoadOutcome, Rect, Session, SessionTab, TabId},
     performance::policy::{TabAction, TabResourceInfo},
     tabs::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
@@ -68,16 +68,41 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// Starts with one active tab loading `initial_url` once the engine has a view for it.
+    /// Restores `session` (tabs are records only; the active one loads once the engine has a
+    /// view for it) and opens `open_url` in a new active tab. With neither, opens the new-tab page.
     pub fn new(
         engine: Box<dyn Engine>,
         restart_engine: EngineFactory,
         search: SearchEngine,
-        initial_url: String,
+        session: Session,
+        open_url: Option<String>,
         started: Instant,
     ) -> Self {
         let mut tabs = TabManager::new();
-        let first = tabs.open(initial_url);
+        let restored: Vec<TabId> = session
+            .tabs
+            .iter()
+            .filter(|t| !t.url.is_empty())
+            .map(|saved| {
+                let id = tabs.open(saved.url.clone());
+                if let Some(tab) = tabs.get_mut(id) {
+                    tab.title = saved.title.clone();
+                    tab.muted = saved.muted;
+                }
+                id
+            })
+            .collect();
+        if !restored.is_empty() {
+            info!(tabs = restored.len(), "session restored");
+        }
+        let first = match open_url {
+            Some(url) => tabs.open(url),
+            None => restored
+                .get(session.active)
+                .or(restored.last())
+                .copied()
+                .unwrap_or_else(|| tabs.open(NEW_TAB_URL.to_owned())),
+        };
         tabs.activate(first, Instant::now());
         let mut dispatcher = Self {
             engine,
@@ -101,6 +126,27 @@ impl Dispatcher {
 
     pub fn search(&self) -> &SearchEngine {
         &self.search
+    }
+
+    /// What to save so the tabs come back after a restart or a crash.
+    pub fn session(&self) -> Session {
+        Session {
+            active: self
+                .tabs
+                .active_id()
+                .and_then(|id| self.tabs.index_of(id))
+                .unwrap_or(0),
+            tabs: self
+                .tabs
+                .iter()
+                .map(|t| SessionTab {
+                    url: t.url.clone(),
+                    title: t.title.clone(),
+                    pinned: false,
+                    muted: t.muted,
+                })
+                .collect(),
+        }
     }
 
     pub fn take_effects(&mut self) -> Vec<Effect> {
@@ -818,7 +864,8 @@ mod tests {
             Box::new(engine.clone()),
             Box::new(move || Ok(Box::new(restart.clone()) as Box<dyn Engine>)),
             SearchEngine::GOOGLE,
-            "https://start.test/".to_owned(),
+            Session::default(),
+            Some("https://start.test/".to_owned()),
             Instant::now(),
         );
         d.set_view_bounds(BOUNDS);
@@ -1304,6 +1351,90 @@ mod tests {
         d.handle(EngineEvent::BrowserProcessExited);
         assert_eq!(lifecycle_of(&d, TabId(1)), Lifecycle::Discarded);
         assert_eq!(lifecycle_of(&d, TabId(2)), Lifecycle::NotCreated);
+    }
+
+    fn restoring(session: Session, open_url: Option<&str>) -> (Dispatcher, FakeEngine) {
+        let engine = FakeEngine::ready();
+        let restart = engine.clone();
+        let mut d = Dispatcher::new(
+            Box::new(engine.clone()),
+            Box::new(move || Ok(Box::new(restart.clone()) as Box<dyn Engine>)),
+            SearchEngine::GOOGLE,
+            session,
+            open_url.map(str::to_owned),
+            Instant::now(),
+        );
+        d.set_view_bounds(BOUNDS);
+        d.handle(EngineEvent::Ready);
+        (d, engine)
+    }
+
+    fn saved(n: usize, active: usize) -> Session {
+        Session {
+            active,
+            tabs: (0..n)
+                .map(|i| SessionTab {
+                    url: format!("https://{i}.test/"),
+                    title: format!("Tab {i}"),
+                    pinned: false,
+                    muted: i == 1,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn restoring_30_tabs_loads_only_the_active_one() {
+        let (d, engine) = restoring(saved(30, 12), None);
+        assert_eq!(d.tabs().len(), 30);
+        let active = active(&d);
+        assert_eq!(d.tabs().index_of(active), Some(12));
+        // One view, for the active tab; the other 29 are records until activated.
+        assert_eq!(engine.take_calls(), vec![Call::CreateView(active)]);
+        let tab = d.tabs().get(TabId(5)).unwrap();
+        assert_eq!(tab.lifecycle, Lifecycle::NotCreated);
+        assert_eq!(tab.display_title(), "Tab 4");
+    }
+
+    #[test]
+    fn restored_tabs_load_their_url_on_first_activation() {
+        let (mut d, engine) = restoring(saved(3, 0), None);
+        d.handle(EngineEvent::ViewReady(TabId(1)));
+        engine.take_calls();
+        d.execute(Command::ActivateTab(TabId(3)));
+        assert!(engine.take_calls().contains(&Call::CreateView(TabId(3))));
+        d.handle(EngineEvent::ViewReady(TabId(3)));
+        assert!(
+            engine
+                .take_calls()
+                .contains(&Call::Navigate(TabId(3), "https://2.test/".into()))
+        );
+    }
+
+    #[test]
+    fn a_command_line_url_opens_after_the_restored_tabs() {
+        let (d, _engine) = restoring(saved(2, 0), Some("https://cli.test/"));
+        assert_eq!(d.tabs().len(), 3);
+        let tab = d.tabs().active().unwrap();
+        assert_eq!(tab.url, "https://cli.test/");
+        assert_eq!(d.tabs().index_of(tab.id), Some(2));
+    }
+
+    #[test]
+    fn no_session_opens_the_new_tab_page() {
+        let (d, _engine) = restoring(Session::default(), None);
+        assert_eq!(d.tabs().len(), 1);
+        assert!(d.tabs().active().unwrap().is_new_tab_page());
+        // An out-of-range active index falls back to the last tab.
+        let (d, _engine) = restoring(saved(2, 9), None);
+        assert_eq!(d.tabs().index_of(active(&d)), Some(1));
+    }
+
+    #[test]
+    fn the_session_snapshot_round_trips() {
+        let original = saved(4, 2);
+        let (d, _engine) = restoring(original.clone(), None);
+        assert_eq!(d.session(), original);
     }
 
     #[test]

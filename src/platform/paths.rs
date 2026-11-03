@@ -7,6 +7,8 @@ pub struct DriftPaths {
     pub user_data: PathBuf,
     pub logs: PathBuf,
     pub settings: PathBuf,
+    /// The open tabs, restored at startup.
+    pub session: PathBuf,
     /// Drift's internal pages (new-tab page), served to web views from a virtual host.
     pub pages: PathBuf,
 }
@@ -24,6 +26,7 @@ impl DriftPaths {
             user_data: root.join("User Data"),
             logs: root.join("logs"),
             settings: root.join("settings.toml"),
+            session: root.join("session.toml"),
             pages: root.join("pages"),
         }
     }
@@ -46,5 +49,6 @@ mod tests {
         assert_eq!(p.logs, PathBuf::from(r"C:\Data\Drift\logs"));
         assert_eq!(p.settings, PathBuf::from(r"C:\Data\Drift\settings.toml"));
         assert_eq!(p.pages, PathBuf::from(r"C:\Data\Drift\pages"));
+        assert_eq!(p.session, PathBuf::from(r"C:\Data\Drift\session.toml"));
     }
 }

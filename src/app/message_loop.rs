@@ -51,7 +51,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-pub fn run(paths: DriftPaths, started: Instant, initial_url: String) -> Result<(), AppError> {
+pub fn run(paths: DriftPaths, started: Instant, open_url: Option<String>) -> Result<(), AppError> {
     platform::enable_per_monitor_dpi();
     let _com = ComApartment::init_ui_thread()?;
     let hwnd = platform::window::create_main_window(w!("DriftMainWindow"), "Drift", Some(wndproc))?;
@@ -67,7 +67,7 @@ pub fn run(paths: DriftPaths, started: Instant, initial_url: String) -> Result<(
     platform::window::frame_changed(hwnd);
     platform::window::show(hwnd);
     info!(ms = started.elapsed().as_millis(), "window shown");
-    let app = App::new(hwnd, paths, started, initial_url, startup).inspect_err(|_| {
+    let app = App::new(hwnd, paths, started, open_url, startup).inspect_err(|_| {
         platform::window::destroy(hwnd);
     })?;
     APP.with(|cell| *cell.borrow_mut() = Some(app));

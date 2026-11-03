@@ -32,6 +32,7 @@ use crate::{
         Engine, EngineError, EventSink,
         webview2::{self, VirtualHost, WebView2Engine},
     },
+    models::Session,
     models::{KeyChord, Rect, TabId},
     performance::{
         memory_monitor::MemoryMonitor, policy::TabAction, resource_manager::ResourceManager,
@@ -41,11 +42,10 @@ use crate::{
         paths::DriftPaths,
         window::{CaptionButton, FrameHit, MenuItem, Restore},
     },
+    services::session_writer::SessionWriter,
+    storage::session,
     storage::settings,
-    tabs::{
-        lifecycle::Lifecycle,
-        manager::{INTERNAL_HOST, NEW_TAB_URL},
-    },
+    tabs::{lifecycle::Lifecycle, manager::INTERNAL_HOST},
     ui::{
         address_bar::AddressBar,
         chrome::{self, ChromeHit, ChromeInput, ChromeLayout},
@@ -54,9 +54,6 @@ use crate::{
         theme,
     },
 };
-
-/// What Drift opens at startup without a command-line URL.
-pub const HOME_URL: &str = NEW_TAB_URL;
 
 /// Animation frame interval (tab spinner, progress bar); the timer only runs while animating.
 const ANIMATION_FRAME_MS: u32 = 33;
@@ -147,6 +144,9 @@ pub struct App {
     /// Full screen was entered by the page (a video), not by F11.
     page_fullscreen: bool,
     window_actions: Vec<WindowAction>,
+    /// Saves the tabs on every change (crash recovery); flushes when dropped.
+    session_writer: SessionWriter,
+    last_session: Session,
     started: Instant,
 }
 
@@ -227,7 +227,7 @@ impl App {
         hwnd: HWND,
         paths: DriftPaths,
         started: Instant,
-        initial_url: String,
+        open_url: Option<String>,
         startup: Startup,
     ) -> Result<Self, AppError> {
         let step = |what: &str| debug!(ms = started.elapsed().as_millis(), "startup: {what}");
@@ -245,7 +245,17 @@ impl App {
             let (paths, sink) = (paths.clone(), sink.clone());
             Box::new(move || start_engine(page_host, &paths, &sink))
         };
-        let browser = Dispatcher::new(engine, restart, SearchEngine::GOOGLE, initial_url, started);
+        let restore = session::load(&paths.session).unwrap_or_default();
+        let last_session = restore.clone();
+        let browser = Dispatcher::new(
+            engine,
+            restart,
+            SearchEngine::GOOGLE,
+            restore,
+            open_url,
+            started,
+        );
+        let session_writer = SessionWriter::start(paths.session.clone());
         let chrome = ChromeRenderer::new(hwnd)?;
         step("renderer");
         let address_bar =
@@ -273,6 +283,8 @@ impl App {
             fullscreen: None,
             page_fullscreen: false,
             window_actions: Vec::new(),
+            session_writer,
+            last_session,
             started,
         };
         app.apply_effects();
@@ -307,11 +319,21 @@ impl App {
         loop {
             let effects = self.browser.take_effects();
             if effects.is_empty() {
-                return;
+                break;
             }
             for effect in effects {
                 self.apply(effect);
             }
+        }
+        self.save_session();
+    }
+
+    /// Hands a snapshot to the session writer when the tabs changed (URL, title, order, ...).
+    fn save_session(&mut self) {
+        let session = self.browser.session();
+        if session != self.last_session {
+            self.session_writer.save(session.clone());
+            self.last_session = session;
         }
     }
 

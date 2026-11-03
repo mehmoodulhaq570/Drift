@@ -5,9 +5,11 @@ mod ids;
 mod keys;
 mod navigation;
 mod resource;
+mod session;
 
 pub use geometry::{Color, Rect, RectF};
 pub use ids::TabId;
 pub use keys::{KeyChord, KeyDisposition};
 pub use navigation::{LoadOutcome, NavError};
 pub use resource::{ResourceMode, ResourcePreferences};
+pub use session::{Session, SessionTab};
