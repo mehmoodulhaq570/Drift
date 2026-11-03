@@ -59,6 +59,15 @@ use crate::{
 const ANIMATION_FRAME_MS: u32 = 33;
 const PROGRESS_SWEEP: Duration = Duration::from_millis(theme::motion::PROGRESS_SWEEP as u64);
 const PROGRESS_FADE: Duration = Duration::from_millis(theme::motion::SLOW as u64);
+/// How far (DIPs) a pressed tab must move before it is dragged rather than clicked.
+const DRAG_THRESHOLD: f32 = 6.0;
+
+/// A tab being dragged to a new position.
+struct TabDrag {
+    id: TabId,
+    start_x: f32,
+    moved: bool,
+}
 
 /// A popup menu and the command behind each entry (entry id = index + 1).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -133,6 +142,7 @@ pub struct App {
     pressed: Option<ChromeHit>,
     /// Toolbar button with keyboard focus (Tab / Shift+Tab); the main window has Win32 focus.
     key_focus: Option<ChromeHit>,
+    drag: Option<TabDrag>,
     /// First shown tab when the strip overflows (see `tab_strip::layout`).
     strip_scroll: usize,
     window_active: bool,
@@ -275,6 +285,7 @@ impl App {
             hover: None,
             pressed: None,
             key_focus: None,
+            drag: None,
             strip_scroll: 0,
             window_active: true,
             dark,
@@ -463,6 +474,7 @@ impl App {
             width: w as f32 * s,
             height: h as f32 * s,
             tabs: &ids,
+            pinned: tabs.pinned_count(),
             active: tabs.active_id(),
             scroll: self.strip_scroll,
             fullscreen: self.fullscreen.is_some(),
@@ -557,6 +569,7 @@ impl App {
                 resting: t.lifecycle.is_resting(),
                 audible: t.audible,
                 muted: t.muted,
+                favicon: t.favicon.clone(),
             })
             .collect();
         let active = tabs.active();
@@ -687,6 +700,10 @@ impl App {
     }
 
     pub fn on_mouse_move(&mut self, x: i32, y: i32) {
+        if self.drag.is_some() {
+            self.drag_to(x);
+            return;
+        }
         // Caption buttons are non-client; their hover comes from `on_nc_mouse_move`.
         let hit = self
             .chrome_hit(x, y)
@@ -707,8 +724,16 @@ impl App {
         self.set_key_focus(None);
         let hit = self.chrome_hit(x, y);
         match hit {
-            // Tabs activate on press, like every other browser.
-            Some(ChromeHit::Tab(id)) => self.execute(Command::ActivateTab(id)),
+            // Tabs activate on press, like every other browser, and may then be dragged.
+            Some(ChromeHit::Tab(id)) => {
+                self.execute(Command::ActivateTab(id));
+                self.drag = Some(TabDrag {
+                    id,
+                    start_x: x as f32 * self.dip_scale(),
+                    moved: false,
+                });
+                platform::window::capture_mouse(self.hwnd);
+            }
             Some(ChromeHit::Address) => self.start_editing(),
             Some(h) if self.is_enabled(h) => self.set_pressed(hit),
             _ => {}
@@ -716,11 +741,47 @@ impl App {
     }
 
     pub fn on_left_up(&mut self, x: i32, y: i32) {
+        if self.drag.take().is_some() {
+            platform::window::release_mouse();
+        }
         let pressed = self.pressed;
         self.set_pressed(None);
         if let Some(hit) = self.chrome_hit(x, y).filter(|&h| Some(h) == pressed) {
             self.activate(hit);
         }
+    }
+
+    /// Moves the dragged tab into the slot under the pointer (within its pinned/unpinned group).
+    fn drag_to(&mut self, x: i32) {
+        let x = x as f32 * self.dip_scale();
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        if !drag.moved {
+            if (x - drag.start_x).abs() < DRAG_THRESHOLD {
+                return;
+            }
+            drag.moved = true;
+        }
+        let id = drag.id;
+        let strip = self.chrome_layout().strip;
+        let target = strip
+            .tabs
+            .iter()
+            .find(|slot| x < slot.rect.right())
+            .or(strip.tabs.last())
+            .map(|slot| slot.id);
+        if let Some(index) = target
+            .filter(|&t| t != id)
+            .and_then(|t| self.browser.tabs().index_of(t))
+        {
+            self.execute(Command::MoveTab { id, index });
+        }
+    }
+
+    /// `WM_CAPTURECHANGED`: another window took the mouse; stop dragging.
+    pub fn on_capture_lost(&mut self) {
+        self.drag = None;
     }
 
     pub fn on_middle_up(&mut self, x: i32, y: i32) {
@@ -935,6 +996,11 @@ impl App {
         Some(
             Menu::default()
                 .item("Reload", Command::ReloadTab(id), tab.lifecycle.has_view())
+                .item(
+                    if tab.pinned { "Unpin tab" } else { "Pin tab" },
+                    Command::TogglePin(id),
+                    true,
+                )
                 .item("Duplicate", Command::DuplicateTab(id), true)
                 .item(
                     if tab.muted {

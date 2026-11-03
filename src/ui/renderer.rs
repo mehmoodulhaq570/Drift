@@ -2,6 +2,8 @@
 //! the page card — with Direct2D. Repaints happen only on change; the loading spinner and the
 //! progress bar are the only animations.
 
+use std::{collections::HashMap, rc::Rc};
+
 use windows::{Win32::Foundation::HWND, core::Result};
 
 use super::{
@@ -14,7 +16,7 @@ use super::{
 use crate::{
     models::{Color, RectF, TabId},
     platform::{
-        canvas::{Align, Canvas, Frame, PathOp, TextFormat, Weight},
+        canvas::{Align, Canvas, Frame, Image, PathOp, TextFormat, Weight},
         window::CaptionButton,
     },
 };
@@ -34,6 +36,7 @@ pub struct TabView<'a> {
     pub resting: bool,
     pub audible: bool,
     pub muted: bool,
+    pub favicon: Option<Rc<[u8]>>,
 }
 
 /// The active tab's toolbar state.
@@ -86,6 +89,8 @@ struct Fonts {
 pub struct ChromeRenderer {
     canvas: Canvas,
     fonts: Fonts,
+    /// Decoded favicons by tab, with the bytes they came from (`None`: undecodable).
+    favicons: HashMap<TabId, (Rc<[u8]>, Option<Image>)>,
 }
 
 impl ChromeRenderer {
@@ -99,7 +104,11 @@ impl ChromeRenderer {
             chip: text(font::CHIP, Weight::Semibold)?,
             address: text(font::ADDRESS, Weight::Regular)?,
         };
-        Ok(Self { canvas, fonts })
+        Ok(Self {
+            canvas,
+            fonts,
+            favicons: HashMap::new(),
+        })
     }
 
     pub fn resize(&mut self) {
@@ -110,8 +119,25 @@ impl ChromeRenderer {
         self.canvas.set_dpi(dpi);
     }
 
+    /// Decodes new favicons and forgets those of closed tabs.
+    fn update_favicons(&mut self, tabs: &[TabView]) {
+        self.favicons.retain(|id, (bytes, _)| {
+            tabs.iter()
+                .any(|t| t.id == *id && t.favicon.as_ref().is_some_and(|f| Rc::ptr_eq(f, bytes)))
+        });
+        for tab in tabs {
+            if let Some(bytes) = &tab.favicon
+                && !self.favicons.contains_key(&tab.id)
+            {
+                let image = self.canvas.decode_image(bytes);
+                self.favicons.insert(tab.id, (bytes.clone(), image));
+            }
+        }
+    }
+
     pub fn paint(&mut self, layout: &ChromeLayout, state: &ChromeState) -> Result<()> {
-        let fonts = &self.fonts;
+        self.update_favicons(state.tabs);
+        let (fonts, favicons) = (&self.fonts, &self.favicons);
         self.canvas.draw(|f| {
             let p = theme::palette(state.dark);
             if layout.fullscreen {
@@ -132,6 +158,7 @@ impl ChromeRenderer {
             let ctx = Ctx {
                 f,
                 fonts,
+                favicons,
                 p,
                 state,
                 dim,
@@ -153,6 +180,7 @@ impl ChromeRenderer {
 struct Ctx<'a> {
     f: &'a Frame<'a>,
     fonts: &'a Fonts,
+    favicons: &'a HashMap<TabId, (Rc<[u8]>, Option<Image>)>,
     p: &'a Palette,
     state: &'a ChromeState<'a>,
     dim: f32,
@@ -249,12 +277,23 @@ impl Ctx<'_> {
             } else {
                 1.0
             };
-            f.text(
-                GLOBE_GLYPH,
-                &self.fonts.favicon,
-                slot.icon,
-                color.faded(dim * rest),
-            );
+            match self
+                .favicons
+                .get(&tab.id)
+                .and_then(|(_, image)| image.as_ref())
+            {
+                Some(image) => f.image(image, slot.icon, dim * rest),
+                None => f.text(
+                    GLOBE_GLYPH,
+                    &self.fonts.favicon,
+                    slot.icon,
+                    color.faded(dim * rest),
+                ),
+            }
+        }
+
+        if slot.pinned {
+            return;
         }
 
         let (format, color) = if active {

@@ -33,6 +33,12 @@ pub enum Command {
     /// Put a background tab to sleep now (tab menu); never the active tab.
     SleepTab(TabId),
     ToggleMute(TabId),
+    TogglePin(TabId),
+    /// Drag to reorder: move the tab to this strip index (kept within its pinned/unpinned group).
+    MoveTab {
+        id: TabId,
+        index: usize,
+    },
     ToggleFullscreen,
     /// Opens the app menu (⋯).
     OpenMenu,

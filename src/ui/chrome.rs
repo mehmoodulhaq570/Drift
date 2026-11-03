@@ -39,6 +39,8 @@ pub struct ChromeInput<'a> {
     pub width: f32,
     pub height: f32,
     pub tabs: &'a [TabId],
+    /// The first `pinned` tabs are pinned.
+    pub pinned: usize,
     pub active: Option<TabId>,
     pub scroll: usize,
     pub fullscreen: bool,
@@ -60,7 +62,7 @@ pub fn layout(input: &ChromeInput) -> ChromeLayout {
         )
     };
     ChromeLayout {
-        strip: tab_strip::layout(w, input.tabs, input.active, input.scroll),
+        strip: tab_strip::layout(w, input.tabs, input.pinned, input.active, input.scroll),
         toolbar: toolbar::layout(w, input.resting > 0),
         page,
         fullscreen: input.fullscreen,
@@ -106,6 +108,7 @@ mod tests {
             width: 1280.0,
             height: 800.0,
             tabs: &[TabId(1)],
+            pinned: 0,
             active: Some(TabId(1)),
             scroll: 0,
             fullscreen,

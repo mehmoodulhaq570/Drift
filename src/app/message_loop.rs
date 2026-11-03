@@ -246,6 +246,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             with_app(|app| app.on_left_up(x, y));
             LRESULT(0)
         }
+        WM_CAPTURECHANGED => {
+            with_app(App::on_capture_lost);
+            LRESULT(0)
+        }
         WM_RBUTTONUP => {
             let (x, y) = point();
             with_app(|app| app.on_right_up(x, y));

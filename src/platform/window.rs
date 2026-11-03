@@ -24,7 +24,8 @@ use windows::{
             Controls::MARGINS,
             HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
             Input::KeyboardAndMouse::{
-                GetFocus, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
+                GetFocus, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT,
+                TRACKMOUSEEVENT, TrackMouseEvent,
             },
             WindowsAndMessaging::*,
         },
@@ -389,6 +390,17 @@ pub fn screen_to_client(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
     // SAFETY: pt is a valid in/out pointer.
     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
     (pt.x, pt.y)
+}
+
+/// Sends all mouse input to the window until `release_mouse` (dragging a tab).
+pub fn capture_mouse(hwnd: HWND) {
+    // SAFETY: hwnd is a window owned by this thread.
+    unsafe { SetCapture(hwnd) };
+}
+
+pub fn release_mouse() {
+    // SAFETY: releases a capture held by this thread, if any.
+    let _ = unsafe { ReleaseCapture() };
 }
 
 /// Gives the window keyboard focus.

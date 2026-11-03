@@ -125,6 +125,11 @@ pub enum EngineEvent {
         tab: TabId,
         suspended: bool,
     },
+    /// The page's icon changed; PNG bytes, empty if it has none.
+    FaviconChanged {
+        tab: TabId,
+        png: Vec<u8>,
+    },
     /// The page started or stopped playing audio (also reported while muted).
     AudioChanged {
         tab: TabId,

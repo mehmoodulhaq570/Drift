@@ -89,6 +89,9 @@ impl Dispatcher {
                     tab.title = saved.title.clone();
                     tab.muted = saved.muted;
                 }
+                if saved.pinned {
+                    tabs.set_pinned(id, true);
+                }
                 id
             })
             .collect();
@@ -142,7 +145,7 @@ impl Dispatcher {
                 .map(|t| SessionTab {
                     url: t.url.clone(),
                     title: t.title.clone(),
-                    pinned: false,
+                    pinned: t.pinned,
                     muted: t.muted,
                 })
                 .collect(),
@@ -192,7 +195,7 @@ impl Dispatcher {
             .map(|tab| TabResourceInfo {
                 id: tab.id,
                 is_active: active == Some(tab.id),
-                is_pinned: false,
+                is_pinned: tab.pinned,
                 is_audible: tab.audible,
                 is_capturing: false,
                 is_loading: tab.loading,
@@ -369,11 +372,12 @@ impl Dispatcher {
                 }
             }
             Command::CloseOtherTabs(keep) => {
+                // Pinned tabs stay, as in other browsers.
                 let others: Vec<TabId> = self
                     .tabs
                     .iter()
+                    .filter(|t| t.id != keep && !t.pinned)
                     .map(|t| t.id)
-                    .filter(|&id| id != keep)
                     .collect();
                 self.activate_tab(keep);
                 for id in others {
@@ -441,6 +445,18 @@ impl Dispatcher {
                     self.warn_on_err(id, "mute", |e, tab| e.set_muted(tab, muted));
                 }
                 self.effects.push(Effect::Repaint);
+            }
+            Command::TogglePin(id) => {
+                let pinned = self.tabs.get(id).is_some_and(|t| t.pinned);
+                self.tabs.set_pinned(id, !pinned);
+                self.effects.push(Effect::Repaint);
+            }
+            Command::MoveTab { id, index } => {
+                let before = self.tabs.index_of(id);
+                self.tabs.move_tab(id, index);
+                if self.tabs.index_of(id) != before {
+                    self.effects.push(Effect::Repaint);
+                }
             }
             Command::ToggleFullscreen => self.effects.push(Effect::ToggleFullscreen),
             Command::OpenMenu => self.effects.push(Effect::OpenMenu),
@@ -568,7 +584,12 @@ impl Dispatcher {
     // ---- Engine events -------------------------------------------------------------------
 
     pub fn handle(&mut self, event: EngineEvent) {
-        debug!(?event, "engine event");
+        match &event {
+            EngineEvent::FaviconChanged { tab, png } => {
+                debug!(?tab, bytes = png.len(), "engine event: favicon");
+            }
+            event => debug!(?event, "engine event"),
+        }
         match event {
             EngineEvent::Ready => self.show_active(),
             EngineEvent::StartFailed(message) => {
@@ -683,6 +704,12 @@ impl Dispatcher {
                 if !suspended && sleeping {
                     debug!(?tab, "the page declined to suspend");
                     self.transition(tab, Trigger::SuspendFailed);
+                }
+            }
+            EngineEvent::FaviconChanged { tab, png } => {
+                if let Some(t) = self.tabs.get_mut(tab) {
+                    t.favicon = (!png.is_empty()).then(|| png.into());
+                    self.effects.push(Effect::Repaint);
                 }
             }
             EngineEvent::AudioChanged { tab, playing } => {
@@ -1435,6 +1462,22 @@ mod tests {
         let original = saved(4, 2);
         let (d, _engine) = restoring(original.clone(), None);
         assert_eq!(d.session(), original);
+    }
+
+    #[test]
+    fn pinned_tabs_are_saved_restored_and_kept_by_close_others() {
+        let mut session = saved(3, 0);
+        session.tabs[2].pinned = true;
+        let (mut d, _engine) = restoring(session, None);
+        // The pinned tab moved to the front.
+        assert_eq!(
+            d.tabs().iter().next().map(|t| t.url.as_str()),
+            Some("https://2.test/")
+        );
+        assert!(d.session().tabs[0].pinned);
+        d.execute(Command::CloseOtherTabs(TabId(1)));
+        assert_eq!(d.tabs().len(), 2);
+        assert!(d.resource_info(Instant::now()).iter().any(|t| t.is_pinned));
     }
 
     #[test]

@@ -11,11 +11,12 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, HistoryChangedEventHandler,
-    IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
-    MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, TrySuspendCompletedHandler,
+    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+    Microsoft::Web::WebView2::Win32::*, MoveFocusRequestedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    TrySuspendCompletedHandler,
 };
 use windows::{
     Win32::Foundation::{E_POINTER, HWND, RECT},
@@ -484,6 +485,32 @@ fn attach(
             &mut token,
         )?;
 
+        // Favicons for the tab strip. Optional: older runtimes lack them.
+        match webview.cast::<ICoreWebView2_15>() {
+            Ok(webview15) => {
+                let s = sink.clone();
+                webview15.add_FaviconChanged(
+                    &FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+                        let Some(wv) = sender else { return Ok(()) };
+                        let s = s.clone();
+                        let done =
+                            GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                                let png = match (result, stream) {
+                                    (Ok(()), Some(stream)) => read_stream(&stream),
+                                    _ => Vec::new(),
+                                };
+                                s.push(EngineEvent::FaviconChanged { tab, png });
+                                Ok(())
+                            }));
+                        wv.cast::<ICoreWebView2_15>()?
+                            .GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done)
+                    })),
+                    &mut token,
+                )?;
+            }
+            Err(e) => tracing::warn!(error = %e, "no favicons (WebView2 Runtime too old)"),
+        }
+
         // Audio state protects a tab from sleeping (ADR 0005). Optional: older runtimes lack it.
         match webview.cast::<ICoreWebView2_8>() {
             Ok(webview8) => {
@@ -702,6 +729,33 @@ fn attach(
             controller,
             webview,
         })
+    }
+}
+
+/// Favicons are small; anything bigger is not drawn.
+const MAX_FAVICON_BYTES: usize = 256 * 1024;
+
+/// Reads a whole COM stream (a favicon), giving up past `MAX_FAVICON_BYTES`.
+fn read_stream(stream: &windows::Win32::System::Com::IStream) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let mut read = 0u32;
+        // SAFETY: chunk is a valid buffer of the size passed; read is a valid out-pointer.
+        let hr = unsafe {
+            stream.Read(
+                chunk.as_mut_ptr().cast(),
+                chunk.len() as u32,
+                Some(&mut read),
+            )
+        };
+        if hr.is_err() || read == 0 {
+            return bytes;
+        }
+        bytes.extend_from_slice(&chunk[..read as usize]);
+        if bytes.len() > MAX_FAVICON_BYTES {
+            return Vec::new();
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! Tab records: create, close, switch. Pure — the app turns the results into engine calls.
 //! A record exists whether or not its tab has a live view (CLAUDE.md: tab record ≠ live view).
 
-use std::{collections::VecDeque, time::Instant};
+use std::{collections::VecDeque, rc::Rc, time::Instant};
 
 use super::lifecycle::Lifecycle;
 use crate::models::TabId;
@@ -21,12 +21,15 @@ pub struct ClosedTab {
     pub title: String,
     /// Position in the strip when it was closed.
     pub index: usize,
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct BrowserTab {
     pub id: TabId,
     pub title: String,
+    /// The page's icon (PNG), shared with the renderer's cache.
+    pub favicon: Option<Rc<[u8]>>,
     /// Last requested or committed URL; shown in the address bar and used to retry.
     pub url: String,
     /// URL to load once the view exists.
@@ -36,6 +39,8 @@ pub struct BrowserTab {
     /// The page is playing audio (also while muted); such tabs never sleep.
     pub audible: bool,
     pub muted: bool,
+    /// Pinned tabs sit at the start of the strip, compact, and are protected from sleeping.
+    pub pinned: bool,
     /// The engine's id of the current navigation; completions of older ones are ignored.
     pub navigation: Option<u64>,
     pub can_go_back: bool,
@@ -57,12 +62,14 @@ impl BrowserTab {
         Self {
             id,
             title: String::new(),
+            favicon: None,
             url: url.clone(),
             pending: Some(url),
             lifecycle: Lifecycle::NotCreated,
             loading: false,
             audible: false,
             muted: false,
+            pinned: false,
             navigation: None,
             can_go_back: false,
             can_go_forward: false,
@@ -121,12 +128,56 @@ impl TabManager {
         self.insert(index, url)
     }
 
+    /// Pinned tabs are always the first `pinned_count()` tabs.
+    pub fn pinned_count(&self) -> usize {
+        self.tabs.iter().take_while(|t| t.pinned).count()
+    }
+
+    /// Pins or unpins a tab, moving it to the end of the pinned group or the start of the rest.
+    pub fn set_pinned(&mut self, id: TabId, pinned: bool) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        if self.tabs[index].pinned == pinned {
+            return;
+        }
+        let mut tab = self.tabs.remove(index);
+        tab.pinned = pinned;
+        let to = self.pinned_count();
+        self.tabs.insert(to, tab);
+    }
+
+    /// Moves a tab to `index` within its group (pinned tabs stay before the others).
+    pub fn move_tab(&mut self, id: TabId, index: usize) {
+        let Some(from) = self.index_of(id) else {
+            return;
+        };
+        let pinned = self.pinned_count();
+        let (lo, hi) = if self.tabs[from].pinned {
+            (0, pinned - 1)
+        } else {
+            (pinned, self.tabs.len() - 1)
+        };
+        let to = index.clamp(lo, hi);
+        if to != from {
+            let tab = self.tabs.remove(from);
+            self.tabs.insert(to, tab);
+        }
+    }
+
     /// Reopens the most recently closed tab at its old position (clamped). It is not activated.
     pub fn reopen_closed(&mut self) -> Option<TabId> {
         let closed = self.closed.pop_back()?;
-        let id = self.insert(closed.index.min(self.tabs.len()), closed.url);
+        let pinned = self.pinned_count();
+        let index = if closed.pinned {
+            closed.index.min(pinned)
+        } else {
+            closed.index.clamp(pinned, self.tabs.len())
+        };
+        let id = self.insert(index, closed.url);
         if let Some(tab) = self.get_mut(id) {
             tab.title = closed.title;
+            tab.pinned = closed.pinned;
         }
         Some(id)
     }
@@ -138,6 +189,8 @@ impl TabManager {
     /// Inserts a tab right after `opener` (at the end if it is gone). It is not activated.
     pub fn open_after(&mut self, opener: TabId, url: String) -> TabId {
         let index = self.index_of(opener).map_or(self.tabs.len(), |i| i + 1);
+        // New tabs are never pinned, so they never land inside the pinned group.
+        let index = index.max(self.pinned_count());
         self.insert(index, url)
     }
 
@@ -193,6 +246,7 @@ impl TabManager {
             url: tab.url.clone(),
             title: tab.title.clone(),
             index,
+            pinned: tab.pinned,
         });
         let mut next_active = None;
         if self.active == Some(id) {
@@ -412,6 +466,47 @@ mod tests {
             reopened += 1;
         }
         assert_eq!(reopened, CLOSED_TABS_KEPT);
+    }
+
+    #[test]
+    fn pinning_moves_tabs_to_the_pinned_group() {
+        let (mut m, ids) = manager(4);
+        m.set_pinned(ids[2], true);
+        m.set_pinned(ids[3], true);
+        let order: Vec<TabId> = m.iter().map(|t| t.id).collect();
+        assert_eq!(order, vec![ids[2], ids[3], ids[0], ids[1]]);
+        assert_eq!(m.pinned_count(), 2);
+        // Unpinning puts it first among the unpinned tabs.
+        m.set_pinned(ids[2], false);
+        let order: Vec<TabId> = m.iter().map(|t| t.id).collect();
+        assert_eq!(order, vec![ids[3], ids[2], ids[0], ids[1]]);
+    }
+
+    #[test]
+    fn moving_stays_within_the_group() {
+        let (mut m, ids) = manager(4);
+        m.set_pinned(ids[0], true);
+        // [0p, 1, 2, 3]: an unpinned tab can't move into the pinned group, and vice versa.
+        m.move_tab(ids[3], 0);
+        assert_eq!(m.index_of(ids[3]), Some(1));
+        m.move_tab(ids[0], 9);
+        assert_eq!(m.index_of(ids[0]), Some(0));
+        m.move_tab(ids[1], 9);
+        assert_eq!(m.iter().last().map(|t| t.id), Some(ids[1]));
+    }
+
+    #[test]
+    fn new_and_reopened_tabs_respect_the_pinned_group() {
+        let (mut m, ids) = manager(3);
+        m.set_pinned(ids[0], true);
+        m.set_pinned(ids[1], true);
+        let popup = m.open_after(ids[0], "https://popup.test".into());
+        assert_eq!(m.index_of(popup), Some(2));
+        let now = Instant::now();
+        m.close(ids[1], now);
+        let back = m.reopen_closed().unwrap();
+        assert!(m.get(back).unwrap().pinned);
+        assert!(m.index_of(back).unwrap() < m.pinned_count());
     }
 
     #[test]

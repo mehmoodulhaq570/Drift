@@ -1,6 +1,8 @@
 //! Safe Direct2D/DirectWrite drawing for the browser chrome (ADR 0001). Coordinates are DIPs:
 //! the render target runs at the window's DPI, so callers never scale by hand.
 
+use std::cell::{Cell, RefCell};
+
 use windows::{
     Win32::{
         Foundation::{D2DERR_RECREATE_TARGET, HWND},
@@ -8,7 +10,9 @@ use windows::{
             Direct2D::{Common::*, *},
             DirectWrite::*,
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+            Imaging::*,
         },
+        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     },
     core::{BOOL, HSTRING, Result, w},
 };
@@ -22,7 +26,18 @@ pub struct Canvas {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     round: ID2D1StrokeStyle,
+    /// Decodes favicons; `None` if WIC is unavailable (favicons then fall back to a glyph).
+    wic: Option<IWICImagingFactory>,
     target: Option<Target>,
+    /// Bumped whenever the render target is recreated, invalidating cached bitmaps.
+    generation: Cell<u64>,
+}
+
+/// A decoded image (premultiplied BGRA, owned pixels), drawn as a Direct2D bitmap that is
+/// created on first use for the current render target.
+pub struct Image {
+    pixels: IWICBitmap,
+    bitmap: RefCell<Option<(u64, ID2D1Bitmap)>>,
 }
 
 /// Device-dependent resources; recreated after `D2DERR_RECREATE_TARGET` (e.g. a GPU reset).
@@ -81,12 +96,15 @@ impl Canvas {
                 },
                 None,
             )?;
+            let wic = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
             Ok(Self {
                 hwnd,
                 d2d,
                 dwrite,
                 round,
+                wic,
                 target: None,
+                generation: Cell::new(0),
             })
         }
     }
@@ -188,6 +206,7 @@ impl Canvas {
             d2d: &self.d2d,
             dwrite: &self.dwrite,
             round: &self.round,
+            generation: self.generation.get(),
         };
         // SAFETY: BeginDraw/EndDraw are paired on the thread that owns the target.
         unsafe { target.rt.BeginDraw() };
@@ -203,7 +222,41 @@ impl Canvas {
         }
     }
 
+    /// Decodes a PNG (or any WIC format) into owned pixels; `None` if it can't be decoded.
+    pub fn decode_image(&self, bytes: &[u8]) -> Option<Image> {
+        let wic = self.wic.as_ref()?;
+        // SAFETY: the stream reads `bytes` only during this call: the bitmap is created with
+        // CacheOnLoad, copying the pixels before `bytes` can go away.
+        unsafe {
+            let stream = wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = wic
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let converter = wic.CreateFormatConverter().ok()?;
+            converter
+                .Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeMedianCut,
+                )
+                .ok()?;
+            let pixels = wic
+                .CreateBitmapFromSource(&converter, WICBitmapCacheOnLoad)
+                .ok()?;
+            Some(Image {
+                pixels,
+                bitmap: RefCell::new(None),
+            })
+        }
+    }
+
     fn create_target(&self) -> Result<Target> {
+        self.generation.set(self.generation.get() + 1);
         let dpi = window::dpi(self.hwnd) as f32;
         // SAFETY: hwnd is valid and the property structs are fully initialised.
         unsafe {
@@ -287,6 +340,7 @@ pub struct Frame<'a> {
     d2d: &'a ID2D1Factory,
     dwrite: &'a IDWriteFactory,
     round: &'a ID2D1StrokeStyle,
+    generation: u64,
 }
 
 impl Frame<'_> {
@@ -325,6 +379,29 @@ impl Frame<'_> {
             self.rt
                 .FillEllipse(&ellipse(center, radius), self.brush(color))
         };
+    }
+
+    /// Draws an image scaled into `r`.
+    pub fn image(&self, image: &Image, r: RectF, opacity: f32) {
+        let mut cached = image.bitmap.borrow_mut();
+        if cached.as_ref().is_none_or(|(g, _)| *g != self.generation) {
+            // SAFETY: inside BeginDraw/EndDraw; the WIC bitmap is premultiplied BGRA.
+            *cached = unsafe { self.rt.CreateBitmapFromWicBitmap(&image.pixels, None) }
+                .ok()
+                .map(|bitmap| (self.generation, bitmap));
+        }
+        if let Some((_, bitmap)) = cached.as_ref() {
+            // SAFETY: inside BeginDraw/EndDraw; the bitmap belongs to this render target.
+            unsafe {
+                self.rt.DrawBitmap(
+                    bitmap,
+                    Some(&d2d_rect(r)),
+                    opacity,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                )
+            };
+        }
     }
 
     pub fn fill_rect(&self, r: RectF, color: Color) {
