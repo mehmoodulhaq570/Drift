@@ -1,20 +1,27 @@
 //! WebView2 implementation of [`Engine`]: one shared environment, one controller per live tab.
 
-use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, HistoryChangedEventHandler,
     Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler,
 };
 use windows::{
     Win32::Foundation::{E_POINTER, HWND, RECT},
-    core::{BOOL, Error, HSTRING, PCWSTR, PWSTR, Result, w},
+    core::{BOOL, Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w},
 };
 
-use super::{Engine, EngineError, EngineEvent, EventSink};
+use super::{Engine, EngineError, EngineEvent, EventSink, NewWindowRequest};
 use crate::{
     models::{KeyChord, KeyDisposition, LoadOutcome, NavError, Rect, TabId},
     platform,
@@ -29,18 +36,51 @@ struct View {
     webview: ICoreWebView2,
 }
 
+/// A popup the page asked for, held open (deferred) until the app gives it a tab.
+struct PendingWindow {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl PendingWindow {
+    /// Gives up on the popup without letting WebView2 open a window of its own.
+    fn cancel(self) {
+        // SAFETY: UI-thread calls on a live deferred request.
+        unsafe {
+            let _ = self.args.SetHandled(true);
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
 /// State written by WebView2 callbacks. Borrows are always short and never span a COM call.
 #[derive(Default)]
 struct Shared {
     env: Option<ICoreWebView2Environment>,
     views: HashMap<TabId, View>,
+    new_windows: HashMap<u64, PendingWindow>,
+    next_request: u64,
+}
+
+/// Maps `https://{host}/` to a local folder in every view (Drift's internal pages).
+#[derive(Clone, Debug)]
+pub struct VirtualHost {
+    pub host: String,
+    pub folder: PathBuf,
+}
+
+/// Everything a view's event handlers need.
+#[derive(Clone)]
+struct Context {
+    sink: EventSink,
+    key_filter: KeyFilter,
+    shared: Rc<RefCell<Shared>>,
+    hosts: Rc<[VirtualHost]>,
 }
 
 pub struct WebView2Engine {
     parent: HWND,
-    sink: EventSink,
-    key_filter: KeyFilter,
-    shared: Rc<RefCell<Shared>>,
+    ctx: Context,
 }
 
 /// Version of the installed WebView2 Runtime, or `None` if it is missing.
@@ -56,11 +96,13 @@ pub fn runtime_version() -> Option<String> {
 
 impl WebView2Engine {
     /// Starts creating the shared environment; completes with `Ready` or `StartFailed`.
+    /// Views are created as children of `parent`.
     pub fn start(
         parent: HWND,
         user_data: &Path,
         sink: EventSink,
         key_filter: KeyFilter,
+        hosts: Vec<VirtualHost>,
     ) -> std::result::Result<Self, EngineError> {
         let shared = Rc::new(RefCell::new(Shared::default()));
         let options: ICoreWebView2EnvironmentOptions =
@@ -89,14 +131,27 @@ impl WebView2Engine {
         }
         Ok(Self {
             parent,
-            sink,
-            key_filter,
-            shared,
+            ctx: Context {
+                sink,
+                key_filter,
+                shared,
+                hosts: hosts.into(),
+            },
         })
     }
 
+    fn env(&self) -> std::result::Result<ICoreWebView2Environment, EngineError> {
+        self.ctx
+            .shared
+            .borrow()
+            .env
+            .clone()
+            .ok_or(EngineError::NotReady)
+    }
+
     fn view(&self, tab: TabId) -> std::result::Result<View, EngineError> {
-        self.shared
+        self.ctx
+            .shared
             .borrow()
             .views
             .get(&tab)
@@ -107,43 +162,30 @@ impl WebView2Engine {
 
 impl Engine for WebView2Engine {
     fn create_view(&mut self, tab: TabId, bounds: Rect) -> std::result::Result<(), EngineError> {
-        let env = self
-            .shared
-            .borrow()
-            .env
-            .clone()
-            .ok_or(EngineError::NotReady)?;
-        let (shared, sink, filter) = (
-            self.shared.clone(),
-            self.sink.clone(),
-            self.key_filter.clone(),
-        );
-        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-            move |result, controller: Option<ICoreWebView2Controller>| {
-                let attached = result
-                    .and_then(|()| controller.ok_or_else(|| Error::from(E_POINTER)))
-                    .and_then(|c| attach(tab, c, bounds, &sink, &filter));
-                match attached {
-                    Ok(view) => {
-                        shared.borrow_mut().views.insert(tab, view);
-                        sink.push(EngineEvent::ViewReady(tab));
-                    }
-                    Err(e) => sink.push(EngineEvent::ViewFailed {
-                        tab,
-                        message: e.message(),
-                    }),
-                }
-                Ok(())
-            },
-        ));
-        // SAFETY: UI-thread call; completion arrives through the message loop.
-        unsafe { env.CreateCoreWebView2Controller(self.parent, &handler)? };
-        Ok(())
+        let env = self.env()?;
+        self.create_controller(&env, tab, bounds, None)
+    }
+
+    fn adopt_new_window(
+        &mut self,
+        request: NewWindowRequest,
+        tab: TabId,
+        bounds: Rect,
+    ) -> std::result::Result<(), EngineError> {
+        let pending = self.ctx.shared.borrow_mut().new_windows.remove(&request.0);
+        let pending = pending.ok_or(EngineError::UnknownRequest)?;
+        match self.env() {
+            Ok(env) => self.create_controller(&env, tab, bounds, Some(pending)),
+            Err(e) => {
+                pending.cancel();
+                Err(e)
+            }
+        }
     }
 
     fn destroy_view(&mut self, tab: TabId) {
         // Release the borrow before calling into WebView2 (ADR 0003).
-        let view = self.shared.borrow_mut().views.remove(&tab);
+        let view = self.ctx.shared.borrow_mut().views.remove(&tab);
         if let Some(view) = view {
             // SAFETY: UI-thread call; the controller is dropped right after.
             if let Err(e) = unsafe { view.controller.Close() } {
@@ -231,7 +273,7 @@ impl Engine for WebView2Engine {
     }
 
     fn parent_window_moved(&mut self) {
-        let views: Vec<View> = self.shared.borrow().views.values().cloned().collect();
+        let views: Vec<View> = self.ctx.shared.borrow().views.values().cloned().collect();
         for view in views {
             // SAFETY: UI-thread call on a live controller.
             let _ = unsafe { view.controller.NotifyParentWindowPositionChanged() };
@@ -239,17 +281,81 @@ impl Engine for WebView2Engine {
     }
 
     fn close_all(&mut self) {
-        let views: Vec<View> = {
-            let mut shared = self.shared.borrow_mut();
+        let (views, windows): (Vec<View>, Vec<PendingWindow>) = {
+            let mut shared = self.ctx.shared.borrow_mut();
             shared.env = None;
-            shared.views.drain().map(|(_, v)| v).collect()
+            (
+                shared.views.drain().map(|(_, v)| v).collect(),
+                shared.new_windows.drain().map(|(_, w)| w).collect(),
+            )
         };
+        for window in windows {
+            window.cancel();
+        }
         for view in views {
             // SAFETY: UI-thread call; the controller is dropped right after.
             if let Err(e) = unsafe { view.controller.Close() } {
                 tracing::debug!(error = %e, "closing controller failed (already gone?)");
             }
         }
+    }
+}
+
+impl WebView2Engine {
+    /// Creates a hidden view for `tab`. For a popup, the new view becomes the page's new window,
+    /// so `window.opener` keeps working.
+    fn create_controller(
+        &self,
+        env: &ICoreWebView2Environment,
+        tab: TabId,
+        bounds: Rect,
+        popup: Option<PendingWindow>,
+    ) -> std::result::Result<(), EngineError> {
+        let ctx = self.ctx.clone();
+        let popup = Rc::new(RefCell::new(popup));
+        let pending = popup.clone();
+        let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+            move |result, controller: Option<ICoreWebView2Controller>| {
+                let attached = result
+                    .and_then(|()| controller.ok_or_else(|| Error::from(E_POINTER)))
+                    .and_then(|c| attach(tab, c, bounds, &ctx));
+                let popup = pending.borrow_mut().take();
+                match attached {
+                    Ok(view) => {
+                        if let Some(popup) = popup {
+                            // SAFETY: UI-thread calls; the new webview has not navigated yet.
+                            unsafe {
+                                if let Err(e) = popup.args.SetNewWindow(&view.webview) {
+                                    tracing::warn!(error = %e, ?tab, "couldn't attach popup");
+                                }
+                                let _ = popup.deferral.Complete();
+                            }
+                        }
+                        ctx.shared.borrow_mut().views.insert(tab, view);
+                        ctx.sink.push(EngineEvent::ViewReady(tab));
+                    }
+                    Err(e) => {
+                        if let Some(popup) = popup {
+                            popup.cancel();
+                        }
+                        ctx.sink.push(EngineEvent::ViewFailed {
+                            tab,
+                            message: e.message(),
+                        });
+                    }
+                }
+                Ok(())
+            },
+        ));
+        // SAFETY: UI-thread call; completion arrives through the message loop.
+        if let Err(e) = unsafe { env.CreateCoreWebView2Controller(self.parent, &handler) } {
+            let popup = popup.borrow_mut().take();
+            if let Some(popup) = popup {
+                popup.cancel();
+            }
+            return Err(e.into());
+        }
+        Ok(())
     }
 }
 
@@ -283,9 +389,9 @@ fn attach(
     tab: TabId,
     controller: ICoreWebView2Controller,
     bounds: Rect,
-    sink: &EventSink,
-    filter: &KeyFilter,
+    ctx: &Context,
 ) -> Result<View> {
+    let (sink, filter) = (&ctx.sink, &ctx.key_filter);
     // SAFETY: all calls happen on the UI thread on objects created for this tab.
     unsafe {
         controller.SetBounds(to_rect(bounds))?;
@@ -294,7 +400,77 @@ fn attach(
         let webview = controller.CoreWebView2()?;
         let settings = webview.Settings()?;
         settings.SetAreDevToolsEnabled(cfg!(debug_assertions))?;
+        if !ctx.hosts.is_empty() {
+            let webview3: ICoreWebView2_3 = webview.cast()?;
+            for host in ctx.hosts.iter() {
+                webview3.SetVirtualHostNameToFolderMapping(
+                    &HSTRING::from(host.host.as_str()),
+                    &HSTRING::from(host.folder.as_path()),
+                    COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS,
+                )?;
+            }
+        }
         let mut token = 0i64;
+
+        let s = sink.clone();
+        webview.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(wv) = sender {
+                    let (mut back, mut forward) = (BOOL::default(), BOOL::default());
+                    wv.CanGoBack(&mut back)?;
+                    wv.CanGoForward(&mut forward)?;
+                    s.push(EngineEvent::HistoryChanged {
+                        tab,
+                        can_go_back: back.as_bool(),
+                        can_go_forward: forward.as_bool(),
+                    });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let s = sink.clone();
+        webview.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(wv) = sender {
+                    let mut fullscreen = BOOL::default();
+                    wv.ContainsFullScreenElement(&mut fullscreen)?;
+                    s.push(EngineEvent::FullscreenChanged {
+                        tab,
+                        fullscreen: fullscreen.as_bool(),
+                    });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        let (s, shared) = (sink.clone(), ctx.shared.clone());
+        webview.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let url = take_string(|p| args.Uri(p))?;
+                // Hold the request open until the app has made a tab for it.
+                let deferral = args.GetDeferral()?;
+                let id = {
+                    let mut shared = shared.borrow_mut();
+                    shared.next_request += 1;
+                    let id = shared.next_request;
+                    shared
+                        .new_windows
+                        .insert(id, PendingWindow { args, deferral });
+                    id
+                };
+                s.push(EngineEvent::NewWindowRequested {
+                    opener: tab,
+                    url,
+                    request: NewWindowRequest(id),
+                });
+                Ok(())
+            })),
+            &mut token,
+        )?;
 
         let s = sink.clone();
         webview.add_NavigationStarting(

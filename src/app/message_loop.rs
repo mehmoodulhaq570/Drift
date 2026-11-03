@@ -10,7 +10,7 @@ use windows::{
     core::w,
 };
 
-use super::{App, AppError};
+use super::{APP_MENU, App, AppError, WindowAction};
 use crate::{
     platform::{
         self, ComApartment,
@@ -22,13 +22,17 @@ use crate::{
 
 /// Posted by the engine's event sink: "there are engine events to drain".
 pub const WM_APP_ENGINE_EVENTS: u32 = WM_APP + 1;
+/// Posted by the app: "there are queued window actions" (see [`WindowAction`]).
+pub const WM_APP_WINDOW_ACTIONS: u32 = WM_APP + 2;
+/// Posted when the address field gains or loses focus; handled once the app is free.
+const WM_APP_ADDRESS_FOCUS: u32 = WM_APP + 3;
 
 /// Resource-management sampling tick. Reading system memory takes microseconds, so it runs on
 /// the UI thread, where WebView2 process metrics must be read anyway.
 const RESOURCE_TIMER_ID: usize = 1;
 const RESOURCE_TICK_MS: u32 = 5_000;
-/// Loading-spinner frames; started and stopped by the app.
-pub const SPINNER_TIMER_ID: usize = 2;
+/// Animation frames (spinner, progress bar); started and stopped by the app.
+pub const ANIMATION_TIMER_ID: usize = 2;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -57,6 +61,7 @@ pub fn run(paths: DriftPaths, started: Instant, initial_url: String) -> Result<(
     with_app(App::layout);
     platform::window::show(hwnd);
     info!(ms = started.elapsed().as_millis(), "window shown");
+    with_app(App::on_shown);
     platform::window::start_timer(hwnd, RESOURCE_TIMER_ID, RESOURCE_TICK_MS);
 
     let mut msg = MSG::default();
@@ -76,12 +81,33 @@ pub fn run(paths: DriftPaths, started: Instant, initial_url: String) -> Result<(
     Ok(())
 }
 
-/// Window actions run after the app borrow ends: they send `WM_SIZE` and friends synchronously.
-fn caption_action(hwnd: HWND, button: CaptionButton) {
-    match button {
-        CaptionButton::Minimize => platform::window::minimize(hwnd),
-        CaptionButton::Maximize => platform::window::toggle_maximize(hwnd),
-        CaptionButton::Close => platform::window::request_close(hwnd),
+/// Runs queued window actions with the app released: they send `WM_SIZE` and friends
+/// synchronously, or run a modal loop (menus).
+fn run_window_actions(hwnd: HWND) {
+    for action in with_app(App::take_window_actions).unwrap_or_default() {
+        match action {
+            WindowAction::Caption(CaptionButton::Minimize) => platform::window::minimize(hwnd),
+            WindowAction::Caption(CaptionButton::Maximize) => {
+                platform::window::toggle_maximize(hwnd);
+            }
+            WindowAction::Caption(CaptionButton::Close) => platform::window::request_close(hwnd),
+            WindowAction::Menu(anchor) => {
+                if let Some(id) = platform::window::show_popup_menu(hwnd, APP_MENU, anchor) {
+                    with_app(|app| app.on_menu_command(id));
+                }
+            }
+            WindowAction::ToggleFullscreen => {
+                match with_app(App::take_fullscreen).flatten() {
+                    Some(restore) => platform::window::exit_fullscreen(hwnd, &restore),
+                    None => {
+                        let restore = platform::window::enter_fullscreen(hwnd);
+                        with_app(|app| app.set_fullscreen(restore));
+                    }
+                }
+                with_app(App::layout);
+                platform::window::invalidate(hwnd, None);
+            }
+        }
     }
 }
 
@@ -135,12 +161,33 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             LRESULT(0)
         }
         WM_NCLBUTTONUP if FrameHit::button_from_code(wparam.0).is_some() => {
-            let clicked = FrameHit::button_from_code(wparam.0)
-                .and_then(|button| with_app(|app| app.on_nc_left_up(button)).flatten());
-            if let Some(button) = clicked {
-                caption_action(hwnd, button);
+            if let Some(button) = FrameHit::button_from_code(wparam.0) {
+                with_app(|app| app.on_nc_left_up(button));
             }
             LRESULT(0)
+        }
+        WM_APP_WINDOW_ACTIONS => {
+            run_window_actions(hwnd);
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            // Address field focus changes arrive mid-update (from SetFocus); handle them later.
+            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                platform::window::post(hwnd, WM_APP_ADDRESS_FOCUS);
+            }
+            LRESULT(0)
+        }
+        WM_APP_ADDRESS_FOCUS => {
+            with_app(App::sync_editing);
+            LRESULT(0)
+        }
+        WM_SETCURSOR
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT
+                && with_app(|app| app.cursor_over_address()).unwrap_or(false) =>
+        {
+            platform::window::set_ibeam_cursor();
+            LRESULT(1)
         }
         WM_NCRBUTTONUP if wparam.0 as u32 == HTCAPTION => {
             let (x, y) = point();
@@ -181,8 +228,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             with_app(App::on_resource_tick);
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == SPINNER_TIMER_ID => {
-            with_app(App::on_spinner_tick);
+        WM_TIMER if wparam.0 == ANIMATION_TIMER_ID => {
+            with_app(App::on_animation_tick);
             LRESULT(0)
         }
         WM_CTLCOLOREDIT => {

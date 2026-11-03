@@ -92,7 +92,7 @@ Compare against Chrome and Edge on the same machine, same site set, same tab cou
 
 - **MVP 0 Foundations**: done — Spikes A/B/C, ADRs 0001–0004, design v2 approved (D-Wake logo, Indigo `#5B5BF0`)
 - **0.1 Engine Host**: done (`docs/benchmarks/0.1.md`); multi-monitor DPI test still open
-- **0.2 Native browser UI** ← next: custom title bar, toolbar, address/search bar, loading indicator, multiple tabs
+- **0.2 Native browser UI** ← current: built (`docs/benchmarks/0.2.md`); dark-mode review, Snap Layouts check and `FakeEngine` tests open
 - 0.3 Tab management: lifecycle, sleeping/restoration, session persistence
 - 0.4 Memory optimization: monitor, adaptive policy (Normal / Optimize / Protect), benchmarks
 - 0.5 Services: bookmarks, history, downloads, privacy, permissions, cookies

@@ -1,5 +1,6 @@
-//! Native single-line EDIT used as the address bar. A native control gives IME, selection,
-//! clipboard and screen-reader support for free (ADR 0001).
+//! Native single-line EDIT used to edit the address. A native control gives IME, selection,
+//! clipboard and screen-reader support for free (ADR 0001). It is borderless and shown inside the
+//! Direct2D address pill only while editing; otherwise the pill draws the site chip.
 
 use windows::{
     Win32::{
@@ -23,7 +24,6 @@ use super::{layout::scale, theme::Palette};
 use crate::models::{Color, Rect};
 
 const FONT_SIZE_DIP: i32 = 14;
-const TEXT_MARGIN_DIP: i32 = 8;
 
 pub struct AddressBar {
     hwnd: HWND,
@@ -46,10 +46,10 @@ impl AddressBar {
             CreateWindowExW(
                 // Layered (opaque): GDI writes zero alpha, which DWM would composite as
                 // see-through over the Mica frame. A layered child gets its own opaque surface.
-                WS_EX_CLIENTEDGE | WS_EX_LAYERED,
+                WS_EX_LAYERED,
                 w!("EDIT"),
                 w!(""),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
                 0,
                 0,
                 0,
@@ -137,12 +137,12 @@ impl AddressBar {
                 Some(WPARAM(font.0 as usize)),
                 Some(LPARAM(1)),
             );
-            let margin = scale(TEXT_MARGIN_DIP, dpi) as isize;
+            // The pill provides the padding.
             SendMessageW(
                 self.hwnd,
                 EM_SETMARGINS,
                 Some(WPARAM((EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize)),
-                Some(LPARAM(margin | (margin << 16))),
+                Some(LPARAM(0)),
             );
             let old = std::mem::replace(&mut self.font, font);
             if !old.is_invalid() {
@@ -176,7 +176,14 @@ impl AddressBar {
         unsafe { GetFocus() == self.hwnd }
     }
 
+    /// Shown while editing, hidden otherwise (the pill draws the address then).
+    pub fn set_visible(&self, visible: bool) {
+        // SAFETY: hwnd is our child control.
+        let _ = unsafe { ShowWindow(self.hwnd, if visible { SW_SHOWNA } else { SW_HIDE }) };
+    }
+
     pub fn focus_and_select_all(&self) {
+        self.set_visible(true);
         // SAFETY: hwnd is our child control.
         unsafe {
             let _ = SetFocus(Some(self.hwnd));

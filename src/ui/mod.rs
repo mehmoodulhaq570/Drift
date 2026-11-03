@@ -1,9 +1,14 @@
-//! Browser chrome: the Direct2D title bar with tabs (docs/design/tokens.md), the native address
-//! bar and Drift's error pages.
+//! Browser chrome: the Direct2D title bar, tab strip and toolbar (docs/design/tokens.md), the
+//! native address field, the new-tab page and Drift's error pages.
 
 pub mod address_bar;
+pub mod chrome;
 pub mod error_page;
+pub mod icons;
 pub mod layout;
+pub mod new_tab_page;
 pub mod renderer;
 pub mod tab_strip;
 pub mod theme;
+pub mod toolbar;
+pub mod url_display;

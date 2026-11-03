@@ -5,8 +5,10 @@ use std::time::Instant;
 
 use crate::models::TabId;
 
-/// What a new tab opens until the local new-tab page exists.
-pub const BLANK_URL: &str = "about:blank";
+/// Host Drift's internal pages are served from (a virtual host mapped to a local folder).
+pub const INTERNAL_HOST: &str = "drift.internal";
+/// The local new-tab page.
+pub const NEW_TAB_URL: &str = "https://drift.internal/newtab.html";
 const NEW_TAB_TITLE: &str = "New Tab";
 
 /// Whether the engine has a view for the tab.
@@ -29,6 +31,12 @@ pub struct BrowserTab {
     pub pending: Option<String>,
     pub view: ViewState,
     pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// When the current load started; drives the progress bar.
+    pub load_started: Option<Instant>,
+    /// When the last load finished; the progress bar fades out after it.
+    pub load_finished: Option<Instant>,
     /// Set while a Drift error page is shown instead of `url`.
     pub showing_error: bool,
     /// The next navigation is our own error page, not a user navigation.
@@ -46,19 +54,24 @@ impl BrowserTab {
             pending: Some(url),
             view: ViewState::NotCreated,
             loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            load_started: None,
+            load_finished: None,
             showing_error: false,
             expect_error_page: false,
             last_active: None,
         }
     }
 
-    pub fn is_blank(&self) -> bool {
-        self.url == BLANK_URL
+    pub fn is_new_tab_page(&self) -> bool {
+        self.url == NEW_TAB_URL
     }
 
-    /// Title for the tab strip and window: the page title, else its URL; "New Tab" when blank.
+    /// Title for the tab strip and window: the page title, else its URL; "New Tab" for the
+    /// new-tab page.
     pub fn display_title(&self) -> &str {
-        if self.is_blank() {
+        if self.is_new_tab_page() {
             NEW_TAB_TITLE
         } else if self.title.trim().is_empty() {
             &self.url
@@ -67,9 +80,13 @@ impl BrowserTab {
         }
     }
 
-    /// Text for the address bar: empty for a blank tab so the user can type straight away.
+    /// Text for the address bar: empty on the new-tab page so the user can type straight away.
     pub fn display_url(&self) -> &str {
-        if self.is_blank() { "" } else { &self.url }
+        if self.is_new_tab_page() {
+            ""
+        } else {
+            &self.url
+        }
     }
 }
 
@@ -88,10 +105,39 @@ impl TabManager {
 
     /// Appends a tab that will load `url`. It is not activated.
     pub fn open(&mut self, url: String) -> TabId {
+        let index = self.tabs.len();
+        self.insert(index, url)
+    }
+
+    /// Inserts a tab right after `opener` (at the end if it is gone). It is not activated.
+    pub fn open_after(&mut self, opener: TabId, url: String) -> TabId {
+        let index = self.index_of(opener).map_or(self.tabs.len(), |i| i + 1);
+        self.insert(index, url)
+    }
+
+    fn insert(&mut self, index: usize, url: String) -> TabId {
         self.next_id += 1;
         let id = TabId(self.next_id);
-        self.tabs.push(BrowserTab::new(id, url));
+        self.tabs.insert(index, BrowserTab::new(id, url));
         id
+    }
+
+    /// The tab `offset` places from the active one, wrapping around (Ctrl+Tab, Ctrl+Shift+Tab).
+    pub fn neighbor(&self, offset: isize) -> Option<TabId> {
+        let len = self.tabs.len() as isize;
+        let index = self.active.and_then(|a| self.index_of(a))? as isize;
+        let target = (index + offset).rem_euclid(len);
+        self.tabs.get(target as usize).map(|t| t.id)
+    }
+
+    /// The tab at `index` in strip order (Ctrl+1…8).
+    pub fn nth(&self, index: usize) -> Option<TabId> {
+        self.tabs.get(index).map(|t| t.id)
+    }
+
+    /// The rightmost tab (Ctrl+9).
+    pub fn last(&self) -> Option<TabId> {
+        self.tabs.last().map(|t| t.id)
     }
 
     /// Makes `id` the active tab. Returns the previously active tab, if it changed.
@@ -254,11 +300,41 @@ mod tests {
     }
 
     #[test]
-    fn blank_tabs_display_as_new_tab_with_an_empty_address() {
+    fn open_after_inserts_next_to_the_opener() {
+        let (mut m, ids) = manager(3);
+        let popup = m.open_after(ids[0], "https://popup.test".into());
+        let order: Vec<TabId> = m.iter().map(|t| t.id).collect();
+        assert_eq!(order, vec![ids[0], popup, ids[1], ids[2]]);
+        // A closed opener puts the tab at the end.
+        let orphan = m.open_after(TabId(99), "https://x.test".into());
+        assert_eq!(m.last(), Some(orphan));
+    }
+
+    #[test]
+    fn neighbor_wraps_around() {
+        let (mut m, ids) = manager(3);
+        assert_eq!(m.neighbor(1), None);
+        m.activate(ids[2], Instant::now());
+        assert_eq!(m.neighbor(1), Some(ids[0]));
+        assert_eq!(m.neighbor(-1), Some(ids[1]));
+        m.activate(ids[0], Instant::now());
+        assert_eq!(m.neighbor(-1), Some(ids[2]));
+    }
+
+    #[test]
+    fn nth_and_last() {
+        let (m, ids) = manager(3);
+        assert_eq!(m.nth(0), Some(ids[0]));
+        assert_eq!(m.nth(7), None);
+        assert_eq!(m.last(), Some(ids[2]));
+    }
+
+    #[test]
+    fn new_tab_page_displays_as_new_tab_with_an_empty_address() {
         let mut m = TabManager::new();
-        let id = m.open(BLANK_URL.into());
+        let id = m.open(NEW_TAB_URL.into());
         let tab = m.get_mut(id).unwrap();
-        tab.title = "about:blank".into();
+        tab.title = "Where to next?".into();
         assert_eq!(tab.display_title(), "New Tab");
         assert_eq!(tab.display_url(), "");
         tab.url = "https://example.com/".into();
@@ -273,6 +349,6 @@ mod tests {
     fn ids_are_never_reused() {
         let (mut m, ids) = manager(1);
         m.close(ids[0], Instant::now());
-        assert_eq!(m.open("about:blank".into()), TabId(2));
+        assert_eq!(m.open(NEW_TAB_URL.into()), TabId(2));
     }
 }

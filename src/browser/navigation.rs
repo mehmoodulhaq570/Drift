@@ -13,6 +13,11 @@ impl SearchEngine {
         template: "https://www.google.com/search?q={query}",
     };
 
+    /// The URL template, with `{query}` where the encoded query goes.
+    pub fn template(&self) -> &'static str {
+        self.template
+    }
+
     pub fn url_for(&self, query: &str) -> String {
         self.template.replace("{query}", &encode_query(query))
     }

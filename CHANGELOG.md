@@ -15,6 +15,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   new-tab (+) button, middle-click to close, overflow shrink that keeps the active tab visible.
   Closing the last tab closes the window. A view is created the first time a tab is shown; only the
   active tab's view is visible.
+- Toolbar: back/forward (disabled without history), reload/stop, app menu (⋯) with new tab, close tab,
+  full screen and exit. Icons are Direct2D paths from the approved mockups.
+- Address pill: shows a lock (or a warning for `http:`), the host in a site chip and the path as secondary
+  text; click it (or Ctrl+L) to edit in place.
+- Floating page card: web content inset 8 dip with rounded corners, ring and shadow; a 2 dip indigo
+  loading bar sweeps along its top edge and fades out when the page has loaded.
+- Local new-tab page "Where to next?" (`https://drift.internal/newtab.html`) with a search box and quick
+  links; Drift now opens it at startup and for new tabs.
+- Shortcuts: Ctrl+T, Ctrl+W / Ctrl+F4, Ctrl+Tab / Ctrl+Shift+Tab (and Ctrl+PgDn / PgUp), Ctrl+1…8,
+  Ctrl+9, F11, Alt+F (menu).
+- `window.open` and `target=_blank` open as a tab next to the opener and keep `window.opener`.
+- Full screen (F11), also entered and left by pages (e.g. video full screen).
+- Decisions recorded in [ADR 0006](docs/adr/0006-chrome-hosting.md); measurements in
+  [docs/benchmarks/0.2.md](docs/benchmarks/0.2.md).
+
+### Changed
+- The default start page is the new-tab page instead of Google.
+- Window shown is 18 ms later than in 0.1 and `drift.exe` uses about 10 MB more (Direct2D chrome);
+  the first page loads about 12 % sooner.
 - Resource modes — **Performance**, **Balanced (default)**, **Memory Saver** — stored in
   `%LOCALAPPDATA%\Drift\settings.toml` and created with defaults on first run ([ADR 0005](docs/adr/0005-resource-modes.md)).
 - Memory monitor: samples memory load, commit charge and Windows' low-memory signal every 5 seconds.

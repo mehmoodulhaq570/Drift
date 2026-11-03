@@ -4,7 +4,10 @@
 pub mod logging;
 mod message_loop;
 
-use std::{rc::Rc, time::Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use tracing::{debug, error, info, warn};
 use windows::Win32::{
@@ -25,34 +28,51 @@ use crate::{
         shortcuts,
     },
     engine::{
-        Engine, EngineError, EngineEvent, EventSink,
-        webview2::{self, WebView2Engine},
+        Engine, EngineError, EngineEvent, EventSink, NewWindowRequest,
+        webview2::{self, VirtualHost, WebView2Engine},
     },
-    models::{LoadOutcome, TabId},
+    models::{LoadOutcome, Rect, TabId},
     performance::{
         memory_monitor::MemoryMonitor, policy::TabResourceInfo, resource_manager::ResourceManager,
     },
     platform::{
         self,
         paths::DriftPaths,
-        window::{CaptionButton, FrameHit},
+        window::{CaptionButton, FrameHit, MenuItem, Restore},
     },
     storage::settings,
-    tabs::manager::{BLANK_URL, TabManager, ViewState},
+    tabs::manager::{INTERNAL_HOST, NEW_TAB_URL, TabManager, ViewState},
     ui::{
         address_bar::AddressBar,
+        chrome::{self, ChromeHit, ChromeInput, ChromeLayout},
         error_page::{self, ErrorPage},
-        layout::{self, Layout},
-        renderer::{ChromeRenderer, ChromeState, TabView},
-        tab_strip::{self, ChromeHit, StripLayout},
+        layout, new_tab_page,
+        renderer::{ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
         theme,
     },
 };
 
-pub const HOME_URL: &str = "https://www.google.com";
+/// What Drift opens at startup without a command-line URL.
+pub const HOME_URL: &str = NEW_TAB_URL;
 
-/// Frame interval of the tab loading spinner; the timer only runs while a tab is loading.
-const SPINNER_FRAME_MS: u32 = 33;
+/// Animation frame interval (tab spinner, progress bar); the timer only runs while animating.
+const ANIMATION_FRAME_MS: u32 = 33;
+const PROGRESS_SWEEP: Duration = Duration::from_millis(theme::motion::PROGRESS_SWEEP as u64);
+const PROGRESS_FADE: Duration = Duration::from_millis(theme::motion::SLOW as u64);
+
+/// The app menu (⋯). Ids map to commands in `App::on_menu_command`.
+const MENU_NEW_TAB: u32 = 1;
+const MENU_CLOSE_TAB: u32 = 2;
+const MENU_FULLSCREEN: u32 = 3;
+const MENU_EXIT: u32 = 4;
+pub const APP_MENU: &[MenuItem] = &[
+    Some((MENU_NEW_TAB, "New tab\tCtrl+T")),
+    Some((MENU_CLOSE_TAB, "Close tab\tCtrl+W")),
+    None,
+    Some((MENU_FULLSCREEN, "Full screen\tF11")),
+    None,
+    Some((MENU_EXIT, "Exit")),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -67,12 +87,26 @@ pub enum AppError {
     Platform(#[from] windows::core::Error),
 }
 
+/// Window operations that send messages synchronously or run a modal loop. The app queues them
+/// and the window procedure runs them once the app is no longer borrowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    Caption(CaptionButton),
+    /// Show the app menu with its top-right corner at this client point (physical pixels).
+    Menu((i32, i32)),
+    ToggleFullscreen,
+}
+
 pub struct App {
     hwnd: HWND,
+    /// Child window hosting the web views: the floating page card.
+    page_host: HWND,
     paths: DriftPaths,
     sink: EventSink,
     engine: Box<dyn Engine>,
     address_bar: AddressBar,
+    /// The address field is showing and focused.
+    editing: bool,
     tabs: TabManager,
     search: SearchEngine,
     resources: ResourceManager,
@@ -85,22 +119,31 @@ pub struct App {
     window_active: bool,
     dark: bool,
     mica: bool,
-    spinning: bool,
+    animating: bool,
+    /// Set while in full screen; restores the window on exit.
+    fullscreen: Option<Restore>,
+    /// Full screen was entered by the page (a video), not by F11.
+    page_fullscreen: bool,
+    window_actions: Vec<WindowAction>,
     started: Instant,
     first_view_logged: bool,
     first_load_logged: bool,
 }
 
 fn start_engine(
-    hwnd: HWND,
+    page_host: HWND,
     paths: &DriftPaths,
     sink: &EventSink,
 ) -> Result<Box<dyn Engine>, EngineError> {
     let engine = WebView2Engine::start(
-        hwnd,
+        page_host,
         &paths.user_data,
         sink.clone(),
         Rc::new(shortcuts::disposition),
+        vec![VirtualHost {
+            host: INTERNAL_HOST.to_owned(),
+            folder: paths.pages.clone(),
+        }],
     )?;
     Ok(Box::new(engine))
 }
@@ -116,14 +159,21 @@ impl App {
         info!(%version, "WebView2 Runtime found");
         let prefs = settings::load_or_create(&paths.settings).resource_preferences;
         info!(mode = ?prefs.mode, ?prefs, "resource preferences loaded");
+        let search = SearchEngine::GOOGLE;
+        if let Err(e) =
+            new_tab_page::install(&paths.pages, &new_tab_page::render(search.template()))
+        {
+            warn!(error = %e, "couldn't write the new-tab page");
+        }
         let dark = platform::window::system_uses_dark_mode();
         let mica = platform::window::apply_backdrop(hwnd, dark);
         info!(dark, mica, "window backdrop");
         let chrome = ChromeRenderer::new(hwnd)?;
+        let page_host = platform::window::create_page_host(hwnd)?;
         let sink = EventSink::new(move || {
             platform::window::post(hwnd, message_loop::WM_APP_ENGINE_EVENTS);
         });
-        let engine = start_engine(hwnd, &paths, &sink)?;
+        let engine = start_engine(page_host, &paths, &sink)?;
         let address_bar =
             AddressBar::create(hwnd, platform::window::dpi(hwnd), theme::palette(dark))?;
         let mut tabs = TabManager::new();
@@ -131,12 +181,14 @@ impl App {
         tabs.activate(first, Instant::now());
         let app = Self {
             hwnd,
+            page_host,
             paths,
             sink,
             engine,
             address_bar,
+            editing: false,
             tabs,
-            search: SearchEngine::GOOGLE,
+            search,
             resources: ResourceManager::new(prefs),
             memory: MemoryMonitor::new(),
             chrome,
@@ -146,7 +198,10 @@ impl App {
             window_active: true,
             dark,
             mica,
-            spinning: false,
+            animating: false,
+            fullscreen: None,
+            page_fullscreen: false,
+            window_actions: Vec::new(),
             started,
             first_view_logged: false,
             first_load_logged: false,
@@ -154,6 +209,13 @@ impl App {
         app.sync_address_bar(true);
         app.sync_window_title();
         Ok(app)
+    }
+
+    /// The window is visible: a new-tab page starts with the address bar focused.
+    pub fn on_shown(&mut self) {
+        if self.tabs.active().is_some_and(|t| t.is_new_tab_page()) {
+            self.start_editing();
+        }
     }
 
     // ---- Window events -------------------------------------------------------------------
@@ -216,25 +278,66 @@ impl App {
             .collect()
     }
 
-    fn window_layout(&self) -> Layout {
-        let (w, h) = platform::window::client_size(self.hwnd);
-        layout::compute(w, h, platform::window::dpi(self.hwnd))
+    /// DIPs per physical pixel.
+    fn dip_scale(&self) -> f32 {
+        96.0 / self.dpi() as f32
     }
 
-    /// `WM_SIZE`: resize the render target, the address bar and the visible view.
+    fn dpi(&self) -> u32 {
+        platform::window::dpi(self.hwnd)
+    }
+
+    fn chrome_layout(&self) -> ChromeLayout {
+        let (w, h) = platform::window::client_size(self.hwnd);
+        let s = self.dip_scale();
+        let ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        chrome::layout(&ChromeInput {
+            width: w as f32 * s,
+            height: h as f32 * s,
+            tabs: &ids,
+            active: self.tabs.active_id(),
+            scroll: self.strip_scroll,
+            fullscreen: self.fullscreen.is_some(),
+        })
+    }
+
+    /// The page card in physical pixels.
+    fn page_rect(&self) -> Rect {
+        layout::to_physical(self.chrome_layout().page, self.dpi())
+    }
+
+    /// Bounds for a web view inside the page host.
+    fn view_bounds(&self) -> Rect {
+        let page = self.page_rect();
+        Rect { x: 0, y: 0, ..page }
+    }
+
+    /// `WM_SIZE`: resize the render target, the page card, the address field and the view.
     pub fn layout(&mut self) {
         self.chrome.resize();
-        self.strip_scroll = self.strip().first;
-        let l = self.window_layout();
-        self.address_bar.set_bounds(l.address_bar);
+        let chrome = self.chrome_layout();
+        self.strip_scroll = chrome.strip.first;
+        let dpi = self.dpi();
+        let page = layout::to_physical(chrome.page, dpi);
+        let radius = if chrome.fullscreen {
+            0
+        } else {
+            layout::scale(theme::radius::PAGE as i32, dpi)
+        };
+        platform::window::place_rounded(self.page_host, page, radius);
+        self.address_bar
+            .set_bounds(layout::to_physical(chrome.toolbar.edit, dpi));
+        if chrome.fullscreen {
+            self.address_bar.set_visible(false);
+        }
         if let Some(tab) = self.tabs.active().filter(|t| t.view == ViewState::Ready) {
-            let id = tab.id;
-            self.warn_on_err(id, "resize view", |e, tab| e.set_bounds(tab, l.content));
+            let (id, bounds) = (tab.id, self.view_bounds());
+            self.warn_on_err(id, "resize view", |e, tab| e.set_bounds(tab, bounds));
         }
     }
 
     pub fn on_dpi_changed(&mut self) {
-        let dpi = platform::window::dpi(self.hwnd);
+        let dpi = self.dpi();
         self.chrome.set_dpi(dpi);
         self.address_bar.set_dpi(dpi);
         self.layout();
@@ -248,7 +351,7 @@ impl App {
     pub fn on_activate(&mut self, active: bool) {
         if self.window_active != active {
             self.window_active = active;
-            self.invalidate_titlebar();
+            self.invalidate_chrome();
         }
     }
 
@@ -264,23 +367,20 @@ impl App {
         }
     }
 
-    /// `WM_CTLCOLOREDIT`: colors for the address bar, or `None` for another control.
+    /// `WM_CTLCOLOREDIT`: colors for the address field, or `None` for another control.
     pub fn edit_colors(&self, edit: HWND, hdc: HDC) -> Option<HBRUSH> {
         (edit == self.address_bar.hwnd()).then(|| self.address_bar.ctl_color(hdc))
     }
 
-    pub fn on_spinner_tick(&mut self) {
-        self.invalidate_titlebar();
+    pub fn on_animation_tick(&mut self) {
+        self.invalidate_chrome();
+        self.sync_animation();
     }
 
     /// Gives keyboard focus back to the page when the window is re-activated.
     pub fn restore_focus(&mut self) {
-        if self.address_bar.has_focus() {
-            return;
-        }
-        if let Some(tab) = self.tabs.active().filter(|t| t.view == ViewState::Ready) {
-            let id = tab.id;
-            self.warn_on_err(id, "focus view", |e, tab| e.focus(tab));
+        if !self.address_bar.has_focus() {
+            self.focus_active_view();
         }
     }
 
@@ -290,7 +390,7 @@ impl App {
     }
 
     pub fn paint(&mut self) {
-        let strip = self.strip();
+        let layout = self.chrome_layout();
         let views: Vec<TabView> = self
             .tabs
             .iter()
@@ -300,6 +400,7 @@ impl App {
                 loading: t.loading,
             })
             .collect();
+        let active = self.tabs.active();
         let state = ChromeState {
             tabs: &views,
             active: self.tabs.active_id(),
@@ -310,42 +411,48 @@ impl App {
             dark: self.dark,
             mica: self.mica,
             spinner_deg: (self.started.elapsed().as_millis() % 1000) as f32 * 0.36,
+            toolbar: ToolbarState {
+                can_go_back: active.is_some_and(|t| t.can_go_back),
+                can_go_forward: active.is_some_and(|t| t.can_go_forward),
+                loading: active.is_some_and(|t| t.loading),
+                editing: self.editing,
+                url: active.map_or("", |t| t.display_url()),
+            },
+            progress: self.progress(Instant::now()),
         };
-        if let Err(e) = self.chrome.paint(&strip, &state) {
+        if let Err(e) = self.chrome.paint(&layout, &state) {
             warn!(error = %e, "chrome paint failed");
         }
     }
 
-    // ---- Title bar input -----------------------------------------------------------------
-
-    /// DIPs per physical pixel.
-    fn dip_scale(&self) -> f32 {
-        96.0 / platform::window::dpi(self.hwnd) as f32
+    /// The active tab's loading bar, if one shows right now.
+    fn progress(&self, now: Instant) -> Option<Progress> {
+        let tab = self.tabs.active()?;
+        if tab.loading {
+            let since = now.saturating_duration_since(tab.load_started.unwrap_or(now));
+            let phase = (since.as_millis() % PROGRESS_SWEEP.as_millis()) as f32
+                / PROGRESS_SWEEP.as_millis() as f32;
+            return Some(Progress::Sweep { phase });
+        }
+        let since = now.saturating_duration_since(tab.load_finished?);
+        (since < PROGRESS_FADE).then(|| Progress::Done {
+            opacity: 1.0 - since.as_secs_f32() / PROGRESS_FADE.as_secs_f32(),
+        })
     }
 
-    fn strip(&self) -> StripLayout {
-        let (w, _) = platform::window::client_size(self.hwnd);
-        let ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
-        tab_strip::layout(
-            w as f32 * self.dip_scale(),
-            &ids,
-            self.tabs.active_id(),
-            self.strip_scroll,
-        )
-    }
+    // ---- Chrome input --------------------------------------------------------------------
 
-    /// What a client-area point (physical pixels) is in the title bar, if anything.
+    /// What a client-area point (physical pixels) is in the chrome, if anything.
     fn chrome_hit(&self, x: i32, y: i32) -> Option<ChromeHit> {
         let s = self.dip_scale();
-        let (x, y) = (x as f32 * s, y as f32 * s);
-        if y >= theme::size::TITLEBAR {
-            return None;
-        }
-        self.strip().hit(x, y)
+        self.chrome_layout().hit(x as f32 * s, y as f32 * s)
     }
 
     /// `WM_NCHITTEST` for a point in our client area (physical pixels).
     pub fn frame_hit(&self, x: i32, y: i32) -> FrameHit {
+        if self.fullscreen.is_some() {
+            return FrameHit::Client;
+        }
         if !platform::window::is_maximized(self.hwnd)
             && y < platform::window::resize_border(self.hwnd)
         {
@@ -361,17 +468,23 @@ impl App {
         }
     }
 
+    /// `WM_SETCURSOR`: whether the cursor is over the address pill (show the text cursor).
+    pub fn cursor_over_address(&self) -> bool {
+        let (x, y) = platform::window::cursor_pos(self.hwnd);
+        !self.editing && self.chrome_hit(x, y) == Some(ChromeHit::Address)
+    }
+
     fn set_hover(&mut self, hover: Option<ChromeHit>) {
         if self.hover != hover {
             self.hover = hover;
-            self.invalidate_titlebar();
+            self.invalidate_chrome();
         }
     }
 
     fn set_pressed(&mut self, pressed: Option<ChromeHit>) {
         if self.pressed != pressed {
             self.pressed = pressed;
-            self.invalidate_titlebar();
+            self.invalidate_chrome();
         }
     }
 
@@ -393,10 +506,25 @@ impl App {
     }
 
     pub fn on_left_down(&mut self, x: i32, y: i32) {
+        let active = self.tabs.active();
+        let (back, forward) = (
+            active.is_some_and(|t| t.can_go_back),
+            active.is_some_and(|t| t.can_go_forward),
+        );
         match self.chrome_hit(x, y) {
             // Tabs activate on press, like every other browser.
             Some(ChromeHit::Tab(id)) => self.execute(Command::ActivateTab(id)),
-            hit @ Some(ChromeHit::TabClose(_) | ChromeHit::NewTab) => self.set_pressed(hit),
+            Some(ChromeHit::Address) => self.start_editing(),
+            Some(ChromeHit::Back) if !back => {}
+            Some(ChromeHit::Forward) if !forward => {}
+            hit @ Some(
+                ChromeHit::TabClose(_)
+                | ChromeHit::NewTab
+                | ChromeHit::Back
+                | ChromeHit::Forward
+                | ChromeHit::Reload
+                | ChromeHit::Menu,
+            ) => self.set_pressed(hit),
             _ => {}
         }
     }
@@ -408,11 +536,20 @@ impl App {
         if hit != pressed {
             return;
         }
-        match hit {
-            Some(ChromeHit::NewTab) => self.execute(Command::NewTab),
-            Some(ChromeHit::TabClose(id)) => self.execute(Command::CloseTab(id)),
-            _ => {}
-        }
+        let loading = self.tabs.active().is_some_and(|t| t.loading);
+        let command = match hit {
+            Some(ChromeHit::NewTab) => Command::NewTab,
+            Some(ChromeHit::TabClose(id)) => Command::CloseTab(id),
+            Some(ChromeHit::Back) => Command::Back,
+            Some(ChromeHit::Forward) => Command::Forward,
+            Some(ChromeHit::Reload) if loading => Command::Stop,
+            Some(ChromeHit::Reload) => Command::Reload {
+                bypass_cache: false,
+            },
+            Some(ChromeHit::Menu) => Command::OpenMenu,
+            _ => return,
+        };
+        self.execute(command);
     }
 
     pub fn on_middle_up(&mut self, x: i32, y: i32) {
@@ -442,18 +579,85 @@ impl App {
         self.set_pressed(Some(ChromeHit::Caption(button)));
     }
 
-    /// Returns the caption button that was clicked. The caller performs the window action after
-    /// releasing the app: minimize/maximize send `WM_SIZE` synchronously.
-    pub fn on_nc_left_up(&mut self, button: CaptionButton) -> Option<CaptionButton> {
+    pub fn on_nc_left_up(&mut self, button: CaptionButton) {
         let clicked = self.pressed == Some(ChromeHit::Caption(button));
         self.set_pressed(None);
-        clicked.then_some(button)
+        if clicked {
+            self.queue(WindowAction::Caption(button));
+        }
     }
 
-    /// Repaints the title bar after a change, settling the strip's overflow scroll first.
-    fn invalidate_titlebar(&mut self) {
-        self.strip_scroll = self.strip().first;
-        platform::window::invalidate(self.hwnd, Some(self.window_layout().titlebar));
+    /// Repaints the chrome band after a change, settling the strip's overflow scroll first.
+    fn invalidate_chrome(&mut self) {
+        let chrome = self.chrome_layout();
+        self.strip_scroll = chrome.strip.first;
+        let (w, _) = platform::window::client_size(self.hwnd);
+        let height = layout::scale(chrome.chrome_height() as i32, self.dpi());
+        platform::window::invalidate(
+            self.hwnd,
+            Some(Rect {
+                x: 0,
+                y: 0,
+                width: w,
+                height,
+            }),
+        );
+    }
+
+    // ---- Address field -------------------------------------------------------------------
+
+    fn start_editing(&mut self) {
+        self.address_bar.focus_and_select_all();
+        self.editing = true;
+        self.invalidate_chrome();
+    }
+
+    /// The address field gained or lost focus: show it while focused, the pill otherwise.
+    pub fn sync_editing(&mut self) {
+        let focused = self.address_bar.has_focus();
+        if focused == self.editing {
+            return;
+        }
+        self.editing = focused;
+        if !focused {
+            self.address_bar.set_visible(false);
+            self.sync_address_bar(true);
+        }
+        self.invalidate_chrome();
+    }
+
+    // ---- Window actions ------------------------------------------------------------------
+
+    fn queue(&mut self, action: WindowAction) {
+        self.window_actions.push(action);
+        platform::window::post(self.hwnd, message_loop::WM_APP_WINDOW_ACTIONS);
+    }
+
+    pub fn take_window_actions(&mut self) -> Vec<WindowAction> {
+        std::mem::take(&mut self.window_actions)
+    }
+
+    pub fn on_menu_command(&mut self, id: u32) {
+        let command = match id {
+            MENU_NEW_TAB => Command::NewTab,
+            MENU_CLOSE_TAB => Command::CloseActiveTab,
+            MENU_FULLSCREEN => Command::ToggleFullscreen,
+            MENU_EXIT => Command::Quit,
+            _ => return,
+        };
+        self.execute(command);
+    }
+
+    pub fn take_fullscreen(&mut self) -> Option<Restore> {
+        self.page_fullscreen = false;
+        self.fullscreen.take()
+    }
+
+    pub fn set_fullscreen(&mut self, restore: Restore) {
+        self.fullscreen = Some(restore);
+        if self.editing {
+            self.focus_active_view();
+        }
     }
 
     // ---- Keyboard ------------------------------------------------------------------------
@@ -513,6 +717,8 @@ impl App {
                 }
                 t.showing_error = false;
                 t.loading = true;
+                t.load_started = Some(Instant::now());
+                t.load_finished = None;
                 t.url = url;
                 self.on_tab_changed(tab);
             }
@@ -521,6 +727,7 @@ impl App {
                     return;
                 };
                 t.loading = false;
+                t.load_finished = Some(Instant::now());
                 let showing_error = t.showing_error;
                 self.on_tab_changed(tab);
                 match outcome {
@@ -547,6 +754,24 @@ impl App {
                     self.on_tab_changed(tab);
                 }
             }
+            EngineEvent::HistoryChanged {
+                tab,
+                can_go_back,
+                can_go_forward,
+            } => {
+                if let Some(t) = self.tabs.get_mut(tab) {
+                    (t.can_go_back, t.can_go_forward) = (can_go_back, can_go_forward);
+                    self.on_tab_changed(tab);
+                }
+            }
+            EngineEvent::FullscreenChanged { tab, fullscreen } => {
+                self.on_page_fullscreen(tab, fullscreen);
+            }
+            EngineEvent::NewWindowRequested {
+                opener,
+                url,
+                request,
+            } => self.open_popup(opener, url, request),
             EngineEvent::RendererFailed { tab, unresponsive } => {
                 let Some(t) = self.tabs.get_mut(tab) else {
                     return;
@@ -600,6 +825,10 @@ impl App {
             return;
         };
         tab.view = ViewState::NotCreated;
+        // A popup that couldn't be adopted loads its URL in a normal view instead.
+        if tab.pending.is_none() {
+            tab.pending = Some(tab.url.clone());
+        }
         if self.live_views() == 0 {
             // Nothing works without views; the engine itself is broken.
             self.fatal(&format!("Drift couldn't open a tab: {message}"));
@@ -621,8 +850,20 @@ impl App {
             self.sync_address_bar(false);
             self.sync_window_title();
         }
-        self.sync_spinner();
-        self.invalidate_titlebar();
+        self.sync_animation();
+        self.invalidate_chrome();
+    }
+
+    fn on_page_fullscreen(&mut self, tab: TabId, fullscreen: bool) {
+        if self.tabs.active_id() != Some(tab) {
+            return;
+        }
+        if fullscreen && self.fullscreen.is_none() {
+            self.queue(WindowAction::ToggleFullscreen);
+            self.page_fullscreen = true;
+        } else if !fullscreen && self.page_fullscreen && self.fullscreen.is_some() {
+            self.queue(WindowAction::ToggleFullscreen);
+        }
     }
 
     // ---- Commands ------------------------------------------------------------------------
@@ -640,7 +881,7 @@ impl App {
                 Err(reason) => {
                     // Leave the text selected so the user can correct it.
                     debug!(?reason, "address bar input rejected");
-                    self.address_bar.focus_and_select_all();
+                    self.start_editing();
                 }
             },
             Command::Back => self.on_active("go back", |e, tab| e.go_back(tab)),
@@ -662,10 +903,43 @@ impl App {
                     self.on_active("stop", |e, tab| e.stop(tab));
                 }
             }
-            Command::FocusAddressBar => self.address_bar.focus_and_select_all(),
-            Command::NewTab => self.open_tab(BLANK_URL.to_owned()),
+            Command::FocusAddressBar => {
+                if self.fullscreen.is_none() {
+                    self.start_editing();
+                }
+            }
+            Command::NewTab => self.open_tab(NEW_TAB_URL.to_owned()),
             Command::CloseTab(id) => self.close_tab(id),
+            Command::CloseActiveTab => {
+                if let Some(id) = active {
+                    self.close_tab(id);
+                }
+            }
             Command::ActivateTab(id) => self.activate_tab(id),
+            Command::CycleTab(offset) => {
+                if let Some(id) = self.tabs.neighbor(offset) {
+                    self.activate_tab(id);
+                }
+            }
+            Command::SelectTab(index) => {
+                if let Some(id) = self.tabs.nth(index) {
+                    self.activate_tab(id);
+                }
+            }
+            Command::SelectLastTab => {
+                if let Some(id) = self.tabs.last() {
+                    self.activate_tab(id);
+                }
+            }
+            Command::ToggleFullscreen => self.queue(WindowAction::ToggleFullscreen),
+            Command::OpenMenu => {
+                if self.fullscreen.is_none() {
+                    let menu = self.chrome_layout().toolbar.menu;
+                    let r = layout::to_physical(menu, self.dpi());
+                    self.queue(WindowAction::Menu((r.right(), r.bottom())));
+                }
+            }
+            Command::Quit => platform::window::request_close(self.hwnd),
         }
     }
 
@@ -675,22 +949,40 @@ impl App {
         self.activate_tab(id);
     }
 
+    /// `window.open` / `target=_blank`: a new tab next to the opener, owning the page's popup.
+    fn open_popup(&mut self, opener: TabId, url: String, request: NewWindowRequest) {
+        let id = self.tabs.open_after(opener, url);
+        let bounds = self.view_bounds();
+        match self.engine.adopt_new_window(request, id, bounds) {
+            Ok(()) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.view = ViewState::Creating;
+                    // The page navigates its popup itself.
+                    tab.pending = None;
+                }
+            }
+            // The tab loads the URL in a normal view instead.
+            Err(e) => warn!(error = %e, tab = ?id, "couldn't adopt the popup"),
+        }
+        info!(tab = ?id, ?opener, tabs = self.tabs.len(), "popup opened as a tab");
+        self.activate_tab(id);
+    }
+
     fn activate_tab(&mut self, id: TabId) {
         if self.tabs.active_id() == Some(id) {
             return;
         }
-        if let Some(previous) = self.tabs.activate(id, Instant::now()) {
-            if self
+        if let Some(previous) = self.tabs.activate(id, Instant::now())
+            && self
                 .tabs
                 .get(previous)
                 .is_some_and(|t| t.view == ViewState::Ready)
-            {
-                self.warn_on_err(previous, "hide view", |e, tab| e.set_visible(tab, false));
-            }
+        {
+            self.warn_on_err(previous, "hide view", |e, tab| e.set_visible(tab, false));
         }
         self.sync_address_bar(true);
-        if self.tabs.active().is_some_and(|t| t.is_blank()) {
-            self.address_bar.focus_and_select_all();
+        if self.tabs.active().is_some_and(|t| t.is_new_tab_page()) {
+            self.start_editing();
             self.show_active();
         } else {
             // Switching tabs moves focus to the page, even from the address bar.
@@ -717,9 +1009,12 @@ impl App {
         if closed.next_active.is_some() {
             self.sync_address_bar(true);
             self.show_active();
+            if !self.tabs.active().is_some_and(|t| t.is_new_tab_page()) {
+                self.focus_active_view();
+            }
         }
-        self.sync_spinner();
-        self.invalidate_titlebar();
+        self.sync_animation();
+        self.invalidate_chrome();
     }
 
     /// Makes the active tab's view visible, creating it first if needed.
@@ -728,16 +1023,16 @@ impl App {
             return;
         };
         let (id, view) = (tab.id, tab.view);
-        let content = self.window_layout().content;
+        let bounds = self.view_bounds();
         match view {
             ViewState::Ready => {
-                self.warn_on_err(id, "resize view", |e, tab| e.set_bounds(tab, content));
+                self.warn_on_err(id, "resize view", |e, tab| e.set_bounds(tab, bounds));
                 self.warn_on_err(id, "show view", |e, tab| e.set_visible(tab, true));
                 if !self.address_bar.has_focus() {
                     self.focus_active_view();
                 }
             }
-            ViewState::NotCreated => match self.engine.create_view(id, content) {
+            ViewState::NotCreated => match self.engine.create_view(id, bounds) {
                 Ok(()) => {
                     if let Some(tab) = self.tabs.get_mut(id) {
                         tab.view = ViewState::Creating;
@@ -750,8 +1045,8 @@ impl App {
             ViewState::Creating => {}
         }
         self.sync_window_title();
-        self.sync_spinner();
-        self.invalidate_titlebar();
+        self.sync_animation();
+        self.invalidate_chrome();
     }
 
     fn load(&mut self, id: TabId, url: String) {
@@ -768,8 +1063,7 @@ impl App {
             self.sync_address_bar(true);
         }
         self.warn_on_err(id, "navigate", |e, tab| e.navigate(tab, &url));
-        let blank = url == BLANK_URL;
-        if is_active && !blank {
+        if is_active && url != NEW_TAB_URL {
             self.focus_active_view();
         }
     }
@@ -791,7 +1085,7 @@ impl App {
         }
     }
 
-    /// Shows the active tab's URL. Unless `force`, never overwrites what the user is typing.
+    /// Shows the active tab's URL in the field. Unless `force`, never overwrites typing.
     fn sync_address_bar(&self, force: bool) {
         if !force && self.address_bar.has_focus() {
             return;
@@ -808,28 +1102,29 @@ impl App {
         platform::window::set_title(self.hwnd, &title);
     }
 
-    /// Runs the spinner timer only while some tab is loading, so an idle chrome costs no CPU.
-    fn sync_spinner(&mut self) {
-        let loading = self.tabs.iter().any(|t| t.loading);
-        if loading == self.spinning {
+    /// Runs the animation timer only while a tab is loading or the progress bar is fading, so
+    /// an idle chrome costs no CPU.
+    fn sync_animation(&mut self) {
+        let needed = self.tabs.iter().any(|t| t.loading) || self.progress(Instant::now()).is_some();
+        if needed == self.animating {
             return;
         }
-        self.spinning = loading;
-        if loading {
+        self.animating = needed;
+        if needed {
             platform::window::start_timer(
                 self.hwnd,
-                message_loop::SPINNER_TIMER_ID,
-                SPINNER_FRAME_MS,
+                message_loop::ANIMATION_TIMER_ID,
+                ANIMATION_FRAME_MS,
             );
         } else {
-            platform::window::stop_timer(self.hwnd, message_loop::SPINNER_TIMER_ID);
+            platform::window::stop_timer(self.hwnd, message_loop::ANIMATION_TIMER_ID);
         }
     }
 
     fn restart_engine(&mut self) {
         warn!("WebView2 browser process exited; restarting the engine");
         self.engine.close_all();
-        match start_engine(self.hwnd, &self.paths, &self.sink) {
+        match start_engine(self.page_host, &self.paths, &self.sink) {
             Ok(engine) => {
                 self.engine = engine;
                 // Every view is gone. The active tab gets a new one when the engine is Ready;
@@ -841,8 +1136,8 @@ impl App {
                     tab.expect_error_page = false;
                     tab.pending = Some(tab.url.clone());
                 }
-                self.sync_spinner();
-                self.invalidate_titlebar();
+                self.sync_animation();
+                self.invalidate_chrome();
             }
             Err(e) => self.fatal(&format!(
                 "Drift's web engine stopped and couldn't restart: {e}"

@@ -12,6 +12,14 @@ use crate::models::{KeyChord, LoadOutcome, Rect, TabId};
 pub trait Engine {
     /// Starts creating a hidden view for `tab`; completes with `ViewReady` or `ViewFailed`.
     fn create_view(&mut self, tab: TabId, bounds: Rect) -> Result<(), EngineError>;
+    /// Creates the view for a popup a page asked for (`NewWindowRequested`); completes like
+    /// `create_view`. The page navigates the new view itself.
+    fn adopt_new_window(
+        &mut self,
+        request: NewWindowRequest,
+        tab: TabId,
+        bounds: Rect,
+    ) -> Result<(), EngineError>;
     /// Closes the tab's view and releases its processes' share of memory. A no-op without a view.
     fn destroy_view(&mut self, tab: TabId);
     /// Shows or hides the tab's view. Only the active tab's view is visible.
@@ -37,9 +45,15 @@ pub enum EngineError {
     NotReady,
     #[error("no live view for {0:?}")]
     NoView(TabId),
+    #[error("the popup request is no longer pending")]
+    UnknownRequest,
     #[error(transparent)]
     Platform(#[from] windows::core::Error),
 }
+
+/// Identifies a popup request held open until the app adopts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewWindowRequest(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineEvent {
@@ -65,6 +79,22 @@ pub enum EngineEvent {
     TitleChanged {
         tab: TabId,
         title: String,
+    },
+    HistoryChanged {
+        tab: TabId,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    /// The page entered or left element full screen (e.g. a video).
+    FullscreenChanged {
+        tab: TabId,
+        fullscreen: bool,
+    },
+    /// `window.open` or a `target=_blank` link; answer with `adopt_new_window`.
+    NewWindowRequested {
+        opener: TabId,
+        url: String,
+        request: NewWindowRequest,
     },
     RendererFailed {
         tab: TabId,

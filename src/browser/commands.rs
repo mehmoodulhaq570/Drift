@@ -13,8 +13,18 @@ pub enum Command {
     },
     Stop,
     FocusAddressBar,
-    /// Opens a blank tab at the end of the strip and activates it.
+    /// Opens the new-tab page at the end of the strip and activates it.
     NewTab,
     CloseTab(TabId),
+    CloseActiveTab,
     ActivateTab(TabId),
+    /// Activates the tab `offset` places away, wrapping (Ctrl+Tab = 1, Ctrl+Shift+Tab = −1).
+    CycleTab(isize),
+    /// Activates the tab at this index (Ctrl+1…8).
+    SelectTab(usize),
+    SelectLastTab,
+    ToggleFullscreen,
+    /// Opens the app menu (⋯).
+    OpenMenu,
+    Quit,
 }

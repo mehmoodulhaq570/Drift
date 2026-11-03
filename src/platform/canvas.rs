@@ -186,6 +186,7 @@ impl Canvas {
             rt: &target.rt,
             brush: &target.brush,
             d2d: &self.d2d,
+            dwrite: &self.dwrite,
             round: &self.round,
         };
         // SAFETY: BeginDraw/EndDraw are paired on the thread that owns the target.
@@ -266,6 +267,14 @@ fn rounded(r: RectF, radius: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
+fn ellipse(center: (f32, f32), radius: f32) -> D2D1_ELLIPSE {
+    D2D1_ELLIPSE {
+        point: point(center.0, center.1),
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
 const fn point(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
@@ -276,6 +285,7 @@ pub struct Frame<'a> {
     rt: &'a ID2D1HwndRenderTarget,
     brush: &'a ID2D1SolidColorBrush,
     d2d: &'a ID2D1Factory,
+    dwrite: &'a IDWriteFactory,
     round: &'a ID2D1StrokeStyle,
 }
 
@@ -289,6 +299,32 @@ impl Frame<'_> {
     pub fn clear(&self, color: Color) {
         // SAFETY: inside BeginDraw/EndDraw.
         unsafe { self.rt.Clear(Some(&d2d_color(color))) };
+    }
+
+    /// Width of `text` in `format` on one line, in DIPs (0 if it can't be measured).
+    pub fn measure(&self, text: &str, format: &TextFormat) -> f32 {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: the string outlives the call; metrics is a valid out-pointer.
+        unsafe {
+            match self
+                .dwrite
+                .CreateTextLayout(&wide, &format.0, f32::MAX, f32::MAX)
+            {
+                Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => {
+                    metrics.widthIncludingTrailingWhitespace
+                }
+                _ => 0.0,
+            }
+        }
+    }
+
+    pub fn fill_circle(&self, center: (f32, f32), radius: f32, color: Color) {
+        // SAFETY: inside BeginDraw/EndDraw; the ellipse outlives the call.
+        unsafe {
+            self.rt
+                .FillEllipse(&ellipse(center, radius), self.brush(color))
+        };
     }
 
     pub fn fill_rect(&self, r: RectF, color: Color) {

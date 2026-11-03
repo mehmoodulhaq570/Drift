@@ -7,6 +7,8 @@ pub struct DriftPaths {
     pub user_data: PathBuf,
     pub logs: PathBuf,
     pub settings: PathBuf,
+    /// Drift's internal pages (new-tab page), served to web views from a virtual host.
+    pub pages: PathBuf,
 }
 
 impl DriftPaths {
@@ -22,12 +24,14 @@ impl DriftPaths {
             user_data: root.join("User Data"),
             logs: root.join("logs"),
             settings: root.join("settings.toml"),
+            pages: root.join("pages"),
         }
     }
 
     pub fn create_dirs(&self) -> io::Result<()> {
         std::fs::create_dir_all(&self.user_data)?;
-        std::fs::create_dir_all(&self.logs)
+        std::fs::create_dir_all(&self.logs)?;
+        std::fs::create_dir_all(&self.pages)
     }
 }
 
@@ -41,5 +45,6 @@ mod tests {
         assert_eq!(p.user_data, PathBuf::from(r"C:\Data\Drift\User Data"));
         assert_eq!(p.logs, PathBuf::from(r"C:\Data\Drift\logs"));
         assert_eq!(p.settings, PathBuf::from(r"C:\Data\Drift\settings.toml"));
+        assert_eq!(p.pages, PathBuf::from(r"C:\Data\Drift\pages"));
     }
 }

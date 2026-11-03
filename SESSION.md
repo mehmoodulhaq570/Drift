@@ -1,7 +1,7 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-03 · **Version:** 0.1.0 · **Current milestone:** MVP 0.2 (in progress — steps 1–4 done)
+> **Last updated:** 2026-11-03 · **Version:** 0.1.0 · **Current milestone:** MVP 0.2 (built — verification items open)
 
 ## Where we are
 
@@ -10,14 +10,14 @@
 | MVP 0 — Foundations | ✅ Done |
 | MVP 0.1 — Engine Host | ✅ Done (one item open: multi-monitor DPI test) |
 | Resource modes (stages 1–3 of ADR 0005) | ✅ Done — decisions logged, not yet executed |
-| MVP 0.2 — Native browser UI | 🚧 **In progress** — frame, renderer/theme, tab manager, tab strip done |
+| MVP 0.2 — Native browser UI | 🚧 **Built** — all features in; dark mode, Snap Layouts, `FakeEngine` tests open |
 | MVP 0.3 – 1.0 | Planned |
 
 ## What we've done
 
 ### Planning and decisions
 - Architecture and full MVP plan: `docs/ARCHITECTURE.md`; assistant guide: `.claude/CLAUDE.md`.
-- ADRs in `docs/adr/`:
+- ADRs in `docs/adr/` (0006: chrome hosting — layered address field, page host, queued window actions, popups):
   - **0001** Native chrome: Win32 custom frame + Direct2D/DirectWrite; native EDIT for text input;
     the window must **not** have `WS_SYSMENU` (DWM would draw duplicate caption buttons) — we build our own window menu.
   - **0002** WebView2 binding: `webview2-com` 0.39 (`windows-webview` lacks `TrySuspend`, process info, favicons).
@@ -47,9 +47,12 @@
 - **storage/** `settings.toml` (atomic writes, `.bad` backup).
 - **platform/**, **ui/**, **models/** helpers, address bar, layout, error pages, data types.
 - **tabs/** `TabManager`: tab records, open/activate/close, neighbor selection (pure, tested).
-- **ui/** (0.2) `theme.rs` (tokens), `tab_strip.rs` (pure layout + hit test), `renderer.rs` (title bar painter).
+- **ui/** (0.2) `theme.rs` (tokens), `chrome.rs` / `tab_strip.rs` / `toolbar.rs` (pure layout + hit test),
+  `renderer.rs` (chrome painter), `icons.rs`, `url_display.rs`, `new_tab_page.rs`.
   The Direct2D wrapper lives in `platform/canvas.rs` so `unsafe` stays in `platform/`.
-- Tests: **63 unit tests** passing; `cargo clippy -D warnings` clean.
+- **engine/** (0.2) multi-view, page-host parent, popups (`adopt_new_window`), history and full-screen events,
+  virtual host for internal pages.
+- Tests: **87 unit tests** passing; `cargo clippy -D warnings` clean.
 
 ## Open items from finished work
 
@@ -70,12 +73,20 @@ Goal: build the approved v2 design and support multiple tabs. Acceptance criteri
    Known gaps: favicons (globe placeholder), hidden overflow tabs only reachable once Ctrl+Tab lands (step 8),
    icons are Segoe Fluent glyphs, not the SVG set; hover/Snap Layouts/dark mode need a manual look.
    The native address bar is a layered child window: GDI on the Mica frame otherwise renders see-through.
-5. **Toolbar** — back, forward, reload/stop, centered address bar (restyled native EDIT) with site chip, menu button.
-6. **Page card + progress bar** — content inset 8 dip with rounded corners; 2 dip indigo loading bar.
-7. **New-tab page** — local "Where to next?" page via virtual host mapping.
-8. **Shortcuts** — Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1…9, F11; popups/`target=_blank` open as tabs.
-9. **Verify** — visual review against the mockups (light + dark), 20-tab open/close with no leaked controllers,
-   chrome idle CPU ≈ 0, startup within 10 % of the 0.1 baseline.
+5. ✅ **Toolbar** — `ui/toolbar.rs` (layout), `ui/icons.rs` (mockup SVGs as D2D paths), app menu (native popup).
+   Address pill draws lock/warning + site chip + path (`ui/url_display.rs`); the native EDIT shows only while editing.
+6. ✅ **Page card + progress bar** — views live in a page-host child window with a rounded region (ADR 0006);
+   progress sweep/fade on the 2 dip above the card edge.
+7. ✅ **New-tab page** — `assets/pages/newtab.html`, written to `%LOCALAPPDATA%\Drift\pages`, served as
+   `https://drift.internal/` (virtual host mapping in every view).
+8. ✅ **Shortcuts + popups** — tab shortcuts, F11 / page full screen; popups adopted via deferred
+   `NewWindowRequested` + `SetNewWindow` (verified `window.opener` works).
+9. 🚧 **Verify** — see `docs/benchmarks/0.2.md`. Passed: light visuals, 18-tab open/close (no leaks), full screen,
+   popups, menu, clean shutdown. **Open:** dark-mode review, Snap Layouts hover, Ctrl shortcuts with real keys,
+   `FakeEngine` dispatcher tests, window-shown +18 ms (startup criterion is mixed — first page −12 %).
+
+Known gaps: favicons (globe placeholder); overflow tabs have no scroll arrows; the address field has no
+suggestions; settings (search engine, theme override, homepage) are not in `settings.toml` yet.
 
 ## After that
 
@@ -89,9 +100,10 @@ Goal: build the approved v2 design and support multiple tabs. Acceptance criteri
 
 ```sh
 cargo test && cargo clippy --all-targets -- -D warnings   # confirm a green baseline
-cargo run                                                 # current browser (v0.1)
+cargo run                                                 # current browser (0.2 chrome)
 ```
 
 Read first: `.claude/CLAUDE.md` → `docs/ARCHITECTURE.md` §10 and §18 → `docs/design/tokens.md`.
 Testing on the owner's PC: send input with posted window messages and capture with `PrintWindow`
-(never steal focus or screenshot other apps).
+(never steal focus or screenshot other apps). Posted key messages can't carry Ctrl/Shift state
+(`GetKeyState`), so Ctrl shortcuts are covered by unit tests and need a manual check.

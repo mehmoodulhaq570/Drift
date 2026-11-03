@@ -1,7 +1,7 @@
 //! Title-bar layout: logo, tab pills, new-tab button and caption buttons, in DIPs.
 //! Pure, so layout and hit testing are unit-tested; `renderer` draws what this computes.
 
-use super::theme::size;
+use super::{chrome::ChromeHit, theme::size};
 use crate::{
     models::{RectF, TabId},
     platform::window::CaptionButton,
@@ -18,15 +18,6 @@ const CLOSE_MARGIN: f32 = 6.0;
 const NEW_TAB_SIZE: f32 = 32.0;
 /// Empty title bar kept left of the caption buttons so the window can always be dragged.
 const MIN_DRAG: f32 = 40.0;
-
-/// Something interactive in the title bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChromeHit {
-    Tab(TabId),
-    TabClose(TabId),
-    NewTab,
-    Caption(CaptionButton),
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabSlot {

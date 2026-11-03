@@ -10,7 +10,11 @@ use windows::{
                 DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
                 DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
             },
-            Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, ScreenToClient},
+            Gdi::{
+                BeginPaint, ClientToScreen, CreateRoundRectRgn, EndPaint, GetMonitorInfoW,
+                InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+                PAINTSTRUCT, ScreenToClient, SetWindowRgn,
+            },
         },
         System::{
             LibraryLoader::GetModuleHandleW,
@@ -93,8 +97,9 @@ pub fn on_nccalcsize(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             return r;
         }
         params.rgrc[0].top = top;
-        if is_maximized(hwnd) {
-            // A maximized window overhangs the monitor by the frame thickness.
+        if is_maximized(hwnd) && has_caption(hwnd) {
+            // A maximized window overhangs the monitor by the frame thickness (not in full
+            // screen, where the frame styles are removed).
             params.rgrc[0].top += resize_border(hwnd);
         }
         LRESULT(0)
@@ -161,6 +166,76 @@ pub fn resize_border(hwnd: HWND) -> i32 {
     }
 }
 
+fn style(hwnd: HWND) -> WINDOW_STYLE {
+    // SAFETY: hwnd is a valid window.
+    WINDOW_STYLE(unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32)
+}
+
+fn has_caption(hwnd: HWND) -> bool {
+    style(hwnd).contains(WS_CAPTION)
+}
+
+/// What `exit_fullscreen` needs to put the window back.
+pub struct Restore {
+    placement: WINDOWPLACEMENT,
+    style: WINDOW_STYLE,
+}
+
+/// Removes the frame and covers the window's monitor. Sends `WM_SIZE` synchronously.
+pub fn enter_fullscreen(hwnd: HWND) -> Restore {
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    let style = style(hwnd);
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: out-structs are initialised with their sizes; hwnd is owned by this thread.
+    unsafe {
+        let _ = GetWindowPlacement(hwnd, &mut placement);
+        let _ = GetMonitorInfoW(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        );
+        SetWindowLongW(
+            hwnd,
+            GWL_STYLE,
+            (style & !(WS_CAPTION | WS_THICKFRAME)).0 as i32,
+        );
+        let m = monitor.rcMonitor;
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            m.left,
+            m.top,
+            m.right - m.left,
+            m.bottom - m.top,
+            SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+        );
+    }
+    Restore { placement, style }
+}
+
+/// Undoes `enter_fullscreen`. Sends `WM_SIZE` synchronously.
+pub fn exit_fullscreen(hwnd: HWND, restore: &Restore) {
+    // SAFETY: restore came from enter_fullscreen for this window.
+    unsafe {
+        SetWindowLongW(hwnd, GWL_STYLE, restore.style.0 as i32);
+        let _ = SetWindowPlacement(hwnd, &restore.placement);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+        );
+    }
+}
+
 pub fn is_maximized(hwnd: HWND) -> bool {
     // SAFETY: hwnd is a valid window.
     unsafe { IsZoomed(hwnd).as_bool() }
@@ -224,6 +299,40 @@ pub fn show_window_menu(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
+/// One entry of a popup menu; `None` is a separator.
+pub type MenuItem<'a> = Option<(u32, &'a str)>;
+
+/// Shows a popup menu whose top-right corner is at a client point; returns the chosen id.
+/// Runs a modal loop, so call it without holding app state.
+pub fn show_popup_menu(hwnd: HWND, items: &[MenuItem], (x, y): (i32, i32)) -> Option<u32> {
+    let mut pt = POINT { x, y };
+    // SAFETY: the menu is created, shown modally and destroyed on this thread; labels outlive
+    // the AppendMenuW calls, which copy them.
+    unsafe {
+        let _ = ClientToScreen(hwnd, &mut pt);
+        let menu = CreatePopupMenu().ok()?;
+        for item in items {
+            let _ = match item {
+                Some((id, label)) => {
+                    AppendMenuW(menu, MF_STRING, *id as usize, &HSTRING::from(*label))
+                }
+                None => AppendMenuW(menu, MF_SEPARATOR, 0, None),
+            };
+        }
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        (cmd.0 != 0).then_some(cmd.0 as u32)
+    }
+}
+
 /// Shows the window menu below the title bar's top-left corner (for Alt+Space).
 pub fn show_window_menu_at_caption(hwnd: HWND, titlebar_height: i32) {
     let mut rc = RECT::default();
@@ -254,6 +363,79 @@ pub fn screen_to_client(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
     // SAFETY: pt is a valid in/out pointer.
     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
     (pt.x, pt.y)
+}
+
+/// The cursor position in client coordinates.
+pub fn cursor_pos(hwnd: HWND) -> (i32, i32) {
+    let mut pt = POINT::default();
+    // SAFETY: pt is a valid out-pointer.
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    screen_to_client(hwnd, (pt.x, pt.y))
+}
+
+/// Shows the text-selection cursor (for `WM_SETCURSOR` over text fields we draw).
+pub fn set_ibeam_cursor() {
+    // SAFETY: IDC_IBEAM is a system cursor; shared cursors need no cleanup.
+    unsafe {
+        if let Ok(cursor) = LoadCursorW(None, IDC_IBEAM) {
+            SetCursor(Some(cursor));
+        }
+    }
+}
+
+/// Creates the child window that hosts the web views: the floating page card. Its rounded window
+/// region clips the views' corners.
+pub fn create_page_host(parent: HWND) -> Result<HWND> {
+    let class = w!("DriftPageHost");
+    // SAFETY: class name is static; page_host_proc is a valid window procedure.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(page_host_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err(Error::from_thread());
+        }
+        CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+            0,
+            0,
+            0,
+            0,
+            Some(parent),
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+extern "system" fn page_host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        // The web views cover the host; never paint a background under them.
+        WM_ERASEBKGND => LRESULT(1),
+        // SAFETY: default handling for every other message.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Moves a child window and clips it to a rounded rectangle (`radius` 0 = square).
+pub fn place_rounded(hwnd: HWND, r: Rect, radius: i32) {
+    // SAFETY: hwnd is our child window; on success the system owns the region.
+    unsafe {
+        let _ = MoveWindow(hwnd, r.x, r.y, r.width, r.height, true);
+        let region = (radius > 0)
+            .then(|| CreateRoundRectRgn(0, 0, r.width + 1, r.height + 1, 2 * radius, 2 * radius));
+        SetWindowRgn(hwnd, region, true);
+    }
 }
 
 /// Requests one `WM_MOUSELEAVE` (or `WM_NCMOUSELEAVE` for the non-client area).

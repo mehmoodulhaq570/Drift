@@ -6,14 +6,26 @@ use crate::models::{KeyChord, KeyDisposition};
 
 /// Windows virtual-key codes used by Drift's shortcuts.
 mod vk {
+    pub const TAB: u32 = 0x09;
     pub const ESCAPE: u32 = 0x1B;
+    pub const PAGE_UP: u32 = 0x21;
+    pub const PAGE_DOWN: u32 = 0x22;
     pub const LEFT: u32 = 0x25;
     pub const RIGHT: u32 = 0x27;
+    pub const DIGIT_1: u32 = 0x31;
+    pub const DIGIT_9: u32 = 0x39;
     pub const D: u32 = 0x44;
+    pub const F: u32 = 0x46;
     pub const L: u32 = 0x4C;
     pub const R: u32 = 0x52;
+    pub const T: u32 = 0x54;
+    pub const W: u32 = 0x57;
+    pub const NUMPAD_1: u32 = 0x61;
+    pub const NUMPAD_9: u32 = 0x69;
+    pub const F4: u32 = 0x73;
     pub const F5: u32 = 0x74;
     pub const F6: u32 = 0x75;
+    pub const F11: u32 = 0x7A;
     pub const BROWSER_BACK: u32 = 0xA6;
     pub const BROWSER_FORWARD: u32 = 0xA7;
     pub const BROWSER_REFRESH: u32 = 0xA8;
@@ -42,6 +54,15 @@ pub fn command_for(chord: KeyChord) -> Option<Command> {
         (LEFT, false, false, true) | (BROWSER_BACK, ..) => Command::Back,
         (RIGHT, false, false, true) | (BROWSER_FORWARD, ..) => Command::Forward,
         (ESCAPE, false, false, false) => Command::Stop,
+        (T, true, false, false) => Command::NewTab,
+        (W, true, false, false) | (F4, true, false, false) => Command::CloseActiveTab,
+        (TAB, true, false, false) | (PAGE_DOWN, true, false, false) => Command::CycleTab(1),
+        (TAB, true, true, false) | (PAGE_UP, true, false, false) => Command::CycleTab(-1),
+        (DIGIT_9 | NUMPAD_9, true, false, false) => Command::SelectLastTab,
+        (DIGIT_1..DIGIT_9, true, false, false) => Command::SelectTab((key - DIGIT_1) as usize),
+        (NUMPAD_1..NUMPAD_9, true, false, false) => Command::SelectTab((key - NUMPAD_1) as usize),
+        (F11, false, false, false) => Command::ToggleFullscreen,
+        (F, false, false, true) => Command::OpenMenu,
         _ => return None,
     };
     Some(command)
@@ -108,6 +129,70 @@ mod tests {
         );
         // Plain arrows belong to the page.
         assert_eq!(command_for(chord(vk::LEFT, false, false, false)), None);
+    }
+
+    #[test]
+    fn tab_shortcuts() {
+        assert_eq!(
+            command_for(chord(vk::T, true, false, false)),
+            Some(Command::NewTab)
+        );
+        assert_eq!(
+            command_for(chord(vk::W, true, false, false)),
+            Some(Command::CloseActiveTab)
+        );
+        assert_eq!(
+            command_for(chord(vk::F4, true, false, false)),
+            Some(Command::CloseActiveTab)
+        );
+        assert_eq!(
+            command_for(chord(vk::TAB, true, false, false)),
+            Some(Command::CycleTab(1))
+        );
+        assert_eq!(
+            command_for(chord(vk::TAB, true, true, false)),
+            Some(Command::CycleTab(-1))
+        );
+        assert_eq!(
+            command_for(chord(vk::PAGE_UP, true, false, false)),
+            Some(Command::CycleTab(-1))
+        );
+        // Plain Tab moves focus inside the page.
+        assert_eq!(command_for(chord(vk::TAB, false, false, false)), None);
+    }
+
+    #[test]
+    fn numbered_tabs() {
+        assert_eq!(
+            command_for(chord(vk::DIGIT_1, true, false, false)),
+            Some(Command::SelectTab(0))
+        );
+        assert_eq!(
+            command_for(chord(vk::DIGIT_1 + 7, true, false, false)),
+            Some(Command::SelectTab(7))
+        );
+        assert_eq!(
+            command_for(chord(vk::DIGIT_9, true, false, false)),
+            Some(Command::SelectLastTab)
+        );
+        assert_eq!(
+            command_for(chord(vk::NUMPAD_1 + 2, true, false, false)),
+            Some(Command::SelectTab(2))
+        );
+        // Ctrl+Shift+1 is not ours.
+        assert_eq!(command_for(chord(vk::DIGIT_1, true, true, false)), None);
+    }
+
+    #[test]
+    fn window_shortcuts() {
+        assert_eq!(
+            command_for(chord(vk::F11, false, false, false)),
+            Some(Command::ToggleFullscreen)
+        );
+        assert_eq!(
+            command_for(chord(vk::F, false, false, true)),
+            Some(Command::OpenMenu)
+        );
     }
 
     #[test]
