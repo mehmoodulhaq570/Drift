@@ -451,6 +451,9 @@ impl App {
             );
         }
         debug!(decisions = ?tick.actions, "resource policy");
+        if message_loop::dev_commands() {
+            return;
+        }
         // The lifecycle filters repeated decisions; actual state changes are logged there.
         self.browser.apply_policy(&tick.actions);
         self.apply_effects();
@@ -947,7 +950,7 @@ impl App {
     }
 
     /// Developer commands for benchmarks and tests, posted as `WM_APP_DEV` when Drift runs with
-    /// `DRIFT_DEV_COMMANDS=1`: 1 = sleep every background tab, 2 = discard them, 3 = activate the
+    /// `DRIFT_DEV_COMMANDS=1` (which also pauses the automatic policy): 1 = sleep every background tab, 2 = discard them, 3 = activate the
     /// tab at index `arg`, 4 = reduce memory of every background tab.
     pub fn on_dev_command(&mut self, op: usize, arg: isize) {
         info!(op, arg, "developer command");

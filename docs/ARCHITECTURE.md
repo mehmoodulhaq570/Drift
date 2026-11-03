@@ -591,7 +591,7 @@ with `automatic_tab_suspension`, `protect_pinned_tabs`, `protect_audio_tabs`. Ed
 |---|---|---|---|
 | `settings` | Load/save/validate user preferences, change notifications | `settings.toml` | 0.2 |
 | `search` | Search engine list, default engine, URL templates | settings | 0.2 |
-| `session` (core) | Snapshot open tabs/window; crash-safe restore | `session.json` (atomic write) | 0.3 |
+| `session` (core) | Snapshot open tabs; crash-safe restore | `session.toml` (atomic write) | 0.3 |
 | `history` | Record visits, query for omnibox suggestions and history page | SQLite | 0.5 |
 | `bookmarks` | Folders, bookmark bar, import from Chrome/Edge (later) | SQLite | 0.5 |
 | `downloads` | Track, pause/resume/cancel, open folder | SQLite + WebView2 download ops | 0.5 |
@@ -611,7 +611,7 @@ All services run on the service worker thread (§5) and expose a typed request/r
 ├─ User Data\          WebView2 user data folder (cookies, cache, site storage — managed by WebView2)
 ├─ drift.db            SQLite (WAL mode)
 ├─ settings.toml
-├─ session.json
+├─ session.toml
 └─ logs\drift-YYYY-MM-DD.log  (rotated, keep 7)
 ```
 
@@ -671,8 +671,10 @@ Migrations are numbered SQL files applied at startup inside a transaction.
 
 ### 12.3 Session file
 
-Written atomically (write temp → `ReplaceFileW`) on tab changes (debounced 2 s) and on exit.
-Contains window bounds and per-tab `{ url, title, pinned, index, active }`. Restored tabs start `NotCreated` except the active one.
+`session.toml` (TOML, like settings — no extra dependency). Written atomically (temp file → rename) by the
+session writer thread (`services/session_writer.rs`) on every tab change, coalesced over 250 ms, and flushed
+on exit. Contains the active index and per-tab `{ url, title, pinned, muted }`; an unreadable file is kept as
+`.bad`. Restored tabs start `NotCreated` except the active one. Window bounds are not saved yet.
 
 ---
 
@@ -848,20 +850,20 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 - Time-based sleeping of background tabs (fixed timer in this MVP).
 - Eligibility rules: audio, capture, pinned, recent activity.
 - Sleeping/discarded visual indicators on tabs.
-- Session persistence: atomic `session.json`; restore on startup with lazy tab creation.
+- Session persistence: atomic `session.toml`; restore on startup with lazy tab creation.
 - Crash recovery: restore last session after an unclean exit.
 - Pinned tabs; drag to reorder; drag-out deferred.
 - Reopen closed tab (Ctrl+Shift+T), bounded stack.
 - Tab context menu: reload, duplicate, pin, mute, close others, close to the right.
 
 **Acceptance criteria**
-- [ ] Lifecycle state machine: every valid/invalid transition unit-tested.
-- [ ] A tab playing audio is never suspended; verified by test page.
-- [ ] Restarting Drift with 30 tabs restores all of them; only the active tab loads at startup.
-- [ ] Killing Drift via Task Manager → next start restores the session.
-- [ ] Sleeping tab resumes with page state intact (form text, scroll) on the test page.
-- [ ] Discarded tab reloads to the same URL.
-- [ ] Memory measured: background vs. sleeping vs. discarded per tab, recorded in `docs/benchmarks/0.3.md`.
+- [x] Lifecycle state machine: every valid/invalid transition unit-tested.
+- [x] A tab playing audio is never suspended; verified by test page *(`tests/pages/audio.html`)*.
+- [x] Restarting Drift with 30 tabs restores all of them; only the active tab loads at startup.
+- [x] Killing Drift via Task Manager → next start restores the session.
+- [x] Sleeping tab resumes with page state intact (form text, scroll) on the test page *(`tests/pages/state.html`)*.
+- [x] Discarded tab reloads to the same URL.
+- [x] Memory measured: background vs. sleeping vs. discarded per tab, recorded in `docs/benchmarks/0.3.md`.
 
 **Out of scope:** pressure-adaptive policy, settings UI.
 

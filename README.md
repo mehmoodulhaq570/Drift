@@ -41,6 +41,8 @@ cargo build --release          # optimized build: target/release/drift.exe
 | Action | Shortcut |
 |---|---|
 | New tab / close tab | Ctrl+T / Ctrl+W · Ctrl+F4 (or the + button, × on a tab, middle-click a tab) |
+| Reopen closed tab | Ctrl+Shift+T |
+| Tab menu (pin, mute, put to sleep, duplicate, close others) | Right-click a tab |
 | Next / previous tab | Ctrl+Tab · Ctrl+PgDn / Ctrl+Shift+Tab · Ctrl+PgUp |
 | Go to tab 1–8 / last tab | Ctrl+1 … Ctrl+8 / Ctrl+9 |
 | Focus the address bar | Ctrl+L · Alt+D · F6 (or click the address pill) |
@@ -123,7 +125,7 @@ All three checks (format, clippy, tests) must pass before a change is done; CI r
 | 0.0 | Foundations: spikes, ADRs, design direction | Done |
 | 0.1 | Engine Host: window, WebView2, navigation, errors, clean shutdown | Done |
 | **0.2** | **Native UI: custom title bar, tab pills, toolbar, address bar, multiple tabs** | **Done** |
-| 0.3 | Tab management: sleeping, discarding, session restore, pinned tabs | Next |
+| 0.3 | Tab management: sleeping, discarding, session restore, pinned tabs | Done (unreleased) |
 | 0.4 | Memory performance: tuned policies, `drift://performance`, Chrome/Edge comparison | Planned |
 | 0.5 | Services: history, bookmarks, downloads, permissions, privacy, settings page | Planned |
 | 1.0 | Release: installer, default browser, crash handling, accessibility | Planned |

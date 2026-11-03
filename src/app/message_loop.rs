@@ -34,6 +34,12 @@ thread_local! {
     static DEV_COMMANDS: bool = std::env::var_os("DRIFT_DEV_COMMANDS").is_some_and(|v| v == "1");
 }
 
+/// Developer mode: dev commands are accepted and the automatic resource policy is paused, so
+/// benchmarks control the tab tiers themselves.
+pub fn dev_commands() -> bool {
+    DEV_COMMANDS.with(|on| *on)
+}
+
 /// Resource-management sampling tick. Reading system memory takes microseconds, so it runs on
 /// the UI thread, where WebView2 process metrics must be read anyway.
 const RESOURCE_TIMER_ID: usize = 1;
@@ -185,7 +191,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             LRESULT(0)
         }
-        WM_APP_DEV if DEV_COMMANDS.with(|on| *on) => {
+        WM_APP_DEV if dev_commands() => {
             with_app(|app| app.on_dev_command(wparam.0, lparam.0));
             LRESULT(0)
         }

@@ -1,7 +1,7 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-03 · **Version:** 0.2.0 · **Current milestone:** MVP 0.3 (next) — MVP 0.2 done
+> **Last updated:** 2026-11-03 · **Version:** 0.2.0 · **Current milestone:** MVP 0.4 (next) — MVP 0.3 done (unreleased)
 
 ## Where we are
 
@@ -9,9 +9,10 @@
 |---|---|
 | MVP 0 — Foundations | ✅ Done |
 | MVP 0.1 — Engine Host | ✅ Done (one item open: multi-monitor DPI test) |
-| Resource modes (stages 1–3 of ADR 0005) | ✅ Done — decisions logged, not yet executed |
+| Resource modes (ADR 0005) | ✅ Stages 1–6 done — decisions executed since 0.3; settings UI in 0.5 |
 | MVP 0.2 — Native browser UI | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.2.md`) |
-| MVP 0.3 – 1.0 | Planned |
+| MVP 0.3 — Tab management | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.3.md`) |
+| MVP 0.4 – 1.0 | Planned |
 
 ## What we've done
 
@@ -53,7 +54,8 @@
 - **engine/** (0.2) multi-view, page-host parent, popups (`adopt_new_window`), history and full-screen events,
   virtual host for internal pages.
 - **browser/** (0.2) `dispatcher.rs`: commands + engine events → tab state, engine calls and `Effect`s.
-- Tests: **102 unit tests** passing (15 dispatcher tests on a fake engine); `cargo clippy -D warnings` clean.
+- **tabs/** (0.3) `lifecycle.rs` (state machine); **services/** `session_writer.rs`; **storage/** `session.rs`.
+- Tests: **140 unit tests** passing (30 dispatcher tests on a fake engine); `cargo clippy -D warnings` clean.
 
 ## Open items from finished work
 
@@ -94,18 +96,25 @@ Goal: build the approved v2 design and support multiple tabs. Acceptance criteri
 Known gaps: a URL longer than the field shows its end when selected (standard EDIT behaviour); favicons (globe placeholder); overflow tabs have no scroll arrows; the address field has no
 suggestions; settings (search engine, theme override, homepage) are not in `settings.toml` yet.
 
-## What to do next — MVP 0.3: Tab management
+## MVP 0.3 — Tab management (done)
 
-1. **Tab lifecycle** — `tabs/lifecycle.rs` (pure state machine, ARCHITECTURE.md §8.2) and execute the resource
-   policy decisions: Low memory target → TrySuspend → close controller (discard only under Protect, ADR 0004).
-2. **Visuals** — sleeping/discarded tabs (dimmed favicon, moon badge), the "N sleeping" pill in the toolbar.
-3. **Session restore** — save tabs on close, restore lazily (create views on first activation).
-4. **Pinned tabs, reopen closed tab (Ctrl+Shift+T), favicons.**
-5. **Verify** — measure memory per tab state against Spike B; dispatcher tests for every lifecycle transition.
+1. ✅ **Lifecycle** — `tabs/lifecycle.rs` (all 70 state × trigger pairs tested); the dispatcher executes the
+   policy through it. Engine: low memory target, TrySuspend/Resume, mute, audio and favicon events.
+2. ✅ **Visuals** — dimmed tabs with a moon badge, speaker badge, "N sleeping" pill.
+3. ✅ **Session** — `session.toml` written by `services/session_writer.rs` on every change; lazy restore.
+4. ✅ **Tabs** — pinned tabs, drag to reorder, favicons (WIC → Direct2D), tab context menu, Ctrl+Shift+T.
+5. ✅ **Verified** — `docs/benchmarks/0.3.md` (`scripts/bench-tabs.ps1`, `tests/pages/`).
+
+Known gaps: camera/mic capture and unsaved form input are not detected (policy inputs stay false); window
+bounds are not saved in the session; perceived resume time not measured; no scroll arrows for overflowing tabs.
+
+## What to do next — MVP 0.4: Adaptive memory & performance
+
+See ARCHITECTURE.md §18 (MVP 0.4): tune ADR 0005 timings and thresholds with benchmarks, process-group memory
+(`GetProcessInfos`), `drift://performance`, Chrome/Edge comparison on the same site set.
 
 ## After that
 
-- **MVP 0.4** — tune ADR 0005 timings/thresholds with benchmarks, `drift://performance`, Chrome/Edge comparison.
 - **MVP 0.5** — SQLite history/bookmarks/downloads, permissions, privacy, `drift://settings` (incl. resource modes).
 - **1.0** — installer, default-browser registration, crash handling, accessibility, published benchmarks.
 
@@ -117,6 +126,7 @@ cargo run                                                 # current browser (0.2
 ```
 
 Read first: `.claude/CLAUDE.md` → `docs/ARCHITECTURE.md` §10 and §18 → `docs/design/tokens.md`.
+Benchmarks: `pwsh scripts/bench.ps1` (startup, idle) and `pwsh scripts/bench-tabs.ps1` (memory per tab state).
 Testing on the owner's PC: send input with posted window messages and capture with `PrintWindow`
 (never steal focus or screenshot other apps). Posted key messages can't carry Ctrl/Shift state
 (`GetKeyState`); when the owner asks for real-input tests, use `SendInput`/`keybd_event` with Drift in front and

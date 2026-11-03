@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- MVP 0.3 acceptance: a tab playing audio is never suspended.
+     Plays a continuous, nearly inaudible tone (-66 dBFS), which still counts as audible for
+     WebView2's IsDocumentPlayingAudio. The title reports the audio state. -->
+<meta charset="utf-8">
+<title>audio</title>
+<p>Playing a very quiet tone.</p>
+<script>
+  const ctx = new AudioContext();
+  const tone = ctx.createOscillator();
+  const gain = ctx.createGain();
+  gain.gain.value = 0.0005;
+  tone.connect(gain).connect(ctx.destination);
+  tone.start();
+  // Autoplay may need a gesture; any click resumes it.
+  addEventListener('pointerdown', () => ctx.resume());
+  setInterval(() => { document.title = `audio ${ctx.state}`; }, 250);
+</script>

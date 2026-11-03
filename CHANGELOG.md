@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Tab lifecycle (`tabs/lifecycle.rs`): background tabs get a low memory target, then sleep (`TrySuspend`),
+  and are discarded only under high memory pressure — the resource policy's decisions are now carried out.
+  Measured per background tab: 149 MB running → 43 MB low target → 15 MB sleeping → 0 discarded
+  ([docs/benchmarks/0.3.md](docs/benchmarks/0.3.md)).
+- Audible tabs are never put to sleep; tabs can be muted.
+- Sleeping and discarded tabs are dimmed with a moon badge; a "N sleeping" pill shows in the toolbar.
+- Session restore: tabs are saved on every change to `session.toml` and restored at startup (also after a
+  crash); only the active tab loads, the rest load when first opened.
+- Pinned tabs, drag to reorder, favicons.
+- Tab context menu: reload, pin, duplicate, mute, put to sleep, close / close others / close to the right,
+  reopen closed tab. Ctrl+Shift+T reopens closed tabs (25 kept).
+- `scripts/bench-tabs.ps1` (memory per tab state) and test pages in `tests/pages/`.
+- `DRIFT_DEV_COMMANDS=1`: developer commands for benchmarks (pauses the automatic policy).
+
+### Changed
+- A command-line URL opens in a new tab after the restored session.
+
 ## [0.2.0] — 2026-11-03 — Native Browser UI
 
 ### Added

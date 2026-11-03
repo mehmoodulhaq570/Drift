@@ -62,8 +62,8 @@ exit thresholds sit below entry thresholds (hysteresis); Windows' low-memory not
 | 1 Preference model + settings persistence | Done (`models/resource.rs`, `storage/settings.rs`) |
 | 2 Policy engine | Done, unit-tested (`performance/policy.rs`) |
 | 3 Memory monitor | Done (`performance/memory_monitor.rs`, `pressure.rs`), sampling live every 5 s |
-| 4 Tab activity tracking | Input type defined (`TabResourceInfo`); real tracking needs the tab manager (MVP 0.2–0.3) |
-| 5–6 Suspension / discard execution | MVP 0.3 — decisions are logged, not executed, until multiple tabs exist |
+| 4 Tab activity tracking | Done (MVP 0.3): active, last active, loading, audible, pinned from the tab records; capture and unsaved input not detected yet |
+| 5–6 Suspension / discard execution | Done (MVP 0.3): decisions executed through the lifecycle state machine (`tabs/lifecycle.rs`); measured in `docs/benchmarks/0.3.md` |
 | 7 Settings UI | `drift://settings` (MVP 0.5); until then, edit `settings.toml` |
 | 8 Benchmarking | MVP 0.4 |
 

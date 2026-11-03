@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- MVP 0.3 acceptance: a sleeping tab resumes with its page state intact; a discarded tab
+     reloads its URL. The page counts its loads in localStorage (shared by every view of the
+     profile, unlike sessionStorage), keyed by the URL's query so each run (?run=...) starts at 1.
+     It sets form text and a scroll position on the first load only, and reports all three in its
+     title: after sleep + wake it must still say loads=1 with the text and scroll; after discard +
+     reopen, loads=2 with both gone. -->
+<meta charset="utf-8">
+<title>state</title>
+<input id="field" style="font-size:20px; width:400px">
+<div style="height:4000px; background:linear-gradient(#fff,#ccd)">scroll me</div>
+<script>
+  const key = 'loads' + location.search;
+  const loads = Number(localStorage.getItem(key) || 0) + 1;
+  localStorage.setItem(key, loads);
+  const field = document.getElementById('field');
+  if (loads === 1) {
+    setTimeout(() => { field.value = 'typed before sleep'; scrollTo(0, 1234); }, 500);
+  }
+  const report = () => {
+    document.title = `loads=${loads} value=${field.value || '-'} scroll=${Math.round(scrollY)}`;
+  };
+  setInterval(report, 250);
+  report();
+</script>
