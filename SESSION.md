@@ -1,7 +1,7 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-04 · **Version:** 0.3.0 · **Current milestone:** MVP 0.4 (next)
+> **Last updated:** 2026-11-06 · **Version:** 0.3.0 · **Current milestone:** MVP 0.4 (started: comparison benchmarks)
 
 ## Where we are
 
@@ -12,7 +12,7 @@
 | MVP 0.2 — Native browser UI | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.2.md`) |
 | MVP 0.3 — Tab management | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.3.md`) |
 | Resource modes (ADR 0005) | ✅ Stages 1–6 done (decisions executed since 0.3); settings UI is MVP 0.5 |
-| MVP 0.4 — Adaptive memory & performance | ⏭️ **Next** |
+| MVP 0.4 — Adaptive memory & performance | 🔄 **In progress** — first Chrome/Edge comparison done (`docs/benchmarks/compare-2026-11-06.md`) |
 | MVP 0.5 – 1.0 | Planned |
 
 Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone branch, merged when done.
@@ -45,6 +45,16 @@ Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone b
   (+2.4 %); idle CPU 0 ms in 30 s; idle group 84 MB (`drift.exe` 12.8 MB, the Direct2D chrome).
 - **0.3** (in Drift, Spike B site set): per background tab 149 MB running → 43 MB low target → 15 MB asleep →
   0 discarded; only discard releases commit (−1.7 GB for 9 tabs).
+- **vs. Chrome and Edge** (2026-11-06, 3 rounds, Normal pressure, `scripts/bench-full.ps1`):
+  - Window up in 112 ms vs. 448 (Chrome) / 519 ms (Edge).
+  - RAM after 3 min idle: 1110 vs. 1490 / 1299 MB.
+  - All tabs running: about 3 % above Edge on the median of all runs, with a large run-to-run spread. Phase A of the
+    benchmark loaded Drift's tabs in the foreground and the others' in the background, so it isn't like for like yet.
+  - Commit charge is the highest of the three; idle CPU shows no clear difference.
+  - Install: 1.7 MB `drift.exe` vs. 514 / 892 MB.
+- **GPU overhead** (`scripts/diag-gpu.ps1`): Drift's GPU process grows ~10–15 MB per hidden tab (~100 MB at 10
+  tabs); Edge's doesn't. A low memory target, `TrySuspend` and 0×0 bounds don't release it (0×0 reverted); only
+  closing the view does.
 
 ## Code map (`src/`)
 
@@ -85,7 +95,13 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
 4. **`drift://performance`** — per-tab state, group memory, current pressure level.
 5. **Stress test** — site set ×3 (or a memory-hog tool): Normal → Optimize → Protect and back, never the active tab.
 6. **Benchmarks** — full §16 run vs. Chrome and Edge on the same machine and site set → `docs/benchmarks/0.4.md`;
-   set the 1.0 targets in §16. Monitor overhead < 0.1 % CPU.
+   set the 1.0 targets in §16. Monitor overhead < 0.1 % CPU. First comparison done (2026-11-06); still to do:
+   - load Chrome's and Edge's tabs in the foreground too (8 s each through the remote-debugging port, 9333/9334),
+     then rerun the 3 rounds for a fair all-tabs-running phase;
+   - a 15-minute idle phase (Drift's tabs sleep after 10 min; Chrome's and Edge's memory savers);
+   - time to first page painted, a fairer startup comparison than "window responds".
+7. **GPU overhead per hidden tab** (deferred) — try `CoreWebView2CompositionController` only if a prototype shows
+   it releases hidden views' GPU memory.
 
 ## After that
 
@@ -99,6 +115,9 @@ cargo test && cargo clippy --all-targets -- -D warnings   # confirm a green base
 cargo run                                                 # current browser (restores your session)
 pwsh scripts/bench.ps1 -Runs 5                            # startup + idle memory
 pwsh scripts/bench-tabs.ps1                               # memory per tab state
+pwsh scripts/bench-full.ps1                               # vs. Chrome and Edge (3 rounds, ~1 h)
+pwsh scripts/diag-processes.ps1                           # memory by process type, Drift vs. Edge
+pwsh scripts/diag-gpu.ps1                                 # GPU process with 1 vs. 10 tabs
 ```
 
 Read first: `.claude/CLAUDE.md` → `docs/ARCHITECTURE.md` §8–§10 and §18 → `docs/design/tokens.md`.
@@ -106,5 +125,6 @@ Read first: `.claude/CLAUDE.md` → `docs/ARCHITECTURE.md` §8–§10 and §18 �
 Testing on the owner's PC: send input with posted window messages and capture with `PrintWindow` (never steal
 focus or screenshot other apps). Posted key messages can't carry Ctrl/Shift (`GetKeyState`); use real input
 (`keybd_event`, `SetCursorPos`) only when the owner asks, with Drift verified in front before every key.
-`DRIFT_DEV_COMMANDS=1` + `WM_APP+10` drives tab states for tests (1 sleep, 2 discard, 3 select index, 4 reduce).
+`DRIFT_DEV_COMMANDS=1` + `WM_APP+10` drives tab states for tests (1 sleep, 2 discard, 3 select index, 4 reduce,
+5 resume the automatic policy).
 Tests that write `session.toml` or `settings.toml` must back them up and restore them.

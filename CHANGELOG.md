@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- First comparison with Chrome and Edge on the same machine and site set (3 rounds, normal memory pressure):
+  [docs/benchmarks/compare-2026-11-06.md](docs/benchmarks/compare-2026-11-06.md). Drift's window is up about
+  4× sooner (112 vs. 448 / 519 ms); after 3 minutes idle Drift uses 25 % less RAM than Chrome and 15 % less
+  than Edge; with all tabs running it is about 3 % above Edge on the median; commit charge is higher.
+  It replaces the preliminary run of 2026-11-04, which ran under heavy memory pressure and favoured Drift.
+- Benchmark scripts: `scripts/bench-full.ps1` (startup, memory, idle CPU and disk, rotating browser order,
+  fresh profiles), `scripts/bench-compare.ps1` (the earlier memory-only comparison).
+- Diagnostic scripts: `scripts/diag-processes.ps1` (memory by Chromium process type, Drift vs. Edge) and
+  `scripts/diag-gpu.ps1` (GPU process with 1 vs. 10 tabs, before and after Drift's tab actions).
+- Developer command 5 resumes the automatic resource policy, so benchmarks can measure default behaviour
+  after a controlled setup.
+
+### Known issues
+- Drift's GPU process grows by about 10–15 MB per hidden tab (each tab is its own WebView2 controller);
+  Edge's barely grows. A low memory target, suspending and shrinking hidden views to 0×0 did not release it;
+  only closing the view does. Hosting views with a composition controller is deferred until a prototype shows
+  it helps.
+
 ## [0.3.0] — 2026-11-04 — Tab Management
 
 ### Added
