@@ -154,6 +154,8 @@ pub struct App {
     /// Full screen was entered by the page (a video), not by F11.
     page_fullscreen: bool,
     window_actions: Vec<WindowAction>,
+    /// The automatic resource policy is paused (developer mode, until dev command 5).
+    policy_paused: bool,
     /// Saves the tabs on every change (crash recovery); flushes when dropped.
     session_writer: SessionWriter,
     last_session: Session,
@@ -294,6 +296,7 @@ impl App {
             fullscreen: None,
             page_fullscreen: false,
             window_actions: Vec::new(),
+            policy_paused: message_loop::dev_commands(),
             session_writer,
             last_session,
             started,
@@ -451,7 +454,7 @@ impl App {
             );
         }
         debug!(decisions = ?tick.actions, "resource policy");
-        if message_loop::dev_commands() {
+        if self.policy_paused {
             return;
         }
         // The lifecycle filters repeated decisions; actual state changes are logged there.
@@ -951,7 +954,8 @@ impl App {
 
     /// Developer commands for benchmarks and tests, posted as `WM_APP_DEV` when Drift runs with
     /// `DRIFT_DEV_COMMANDS=1` (which also pauses the automatic policy): 1 = sleep every background tab, 2 = discard them, 3 = activate the
-    /// tab at index `arg`, 4 = reduce memory of every background tab.
+    /// tab at index `arg`, 4 = reduce memory of every background tab, 5 = resume the automatic
+    /// policy (to compare default behaviour after a controlled setup).
     pub fn on_dev_command(&mut self, op: usize, arg: isize) {
         info!(op, arg, "developer command");
         match op {
@@ -961,6 +965,7 @@ impl App {
                 .browser
                 .execute(Command::SelectTab(arg.max(0) as usize)),
             4 => self.browser.apply_to_background(TabAction::ReduceMemory),
+            5 => self.policy_paused = false,
             _ => return,
         }
         self.apply_effects();
