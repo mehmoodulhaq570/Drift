@@ -18,7 +18,7 @@ use crate::{
     performance::{
         group_memory::GroupMemory,
         memory_monitor::SystemMemory,
-        policy::TabAction,
+        policy::{LOADING_PROTECTION, TabAction},
         pressure::{MemoryPressure, MemorySample, Thresholds},
     },
     tabs::{lifecycle::Lifecycle, manager::BrowserTab},
@@ -182,7 +182,10 @@ fn tab_row(tab: &BrowserTab, action: Option<TabAction>, never_sleep: bool, now: 
     if tab.audible {
         protections.push("Playing audio");
     }
-    if tab.loading {
+    let load_running = tab
+        .load_started
+        .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+    if tab.loading && load_running < LOADING_PROTECTION {
         protections.push("Loading");
     }
     if never_sleep {
@@ -207,38 +210,61 @@ fn tab_row(tab: &BrowserTab, action: Option<TabAction>, never_sleep: bool, now: 
     }
 }
 
-/// Which thresholds the reading is over. Empty at Normal pressure with nothing over; while
-/// pressure is held by hysteresis, says so.
+/// Why pressure is at its level. A level is entered at one threshold and left only below a
+/// lower one (hysteresis), so a reading between the two keeps the current level; say so
+/// rather than naming the lower level the reading would enter from scratch.
 fn reasons(s: &MemorySample, t: &Thresholds, pressure: MemoryPressure) -> Vec<String> {
+    let high = pressure == MemoryPressure::High;
+    let raised = pressure >= MemoryPressure::Elevated;
     let mut reasons = Vec::new();
     if s.low_memory_signal {
         reasons.push("Windows reports low memory".to_owned());
     }
-    if s.load_percent >= t.high_enter {
+    let load = s.load_percent;
+    if load >= t.high_enter {
         reasons.push(format!(
-            "Memory load {} % (High from {} %)",
-            s.load_percent, t.high_enter
+            "Memory load {load} % (High from {} %)",
+            t.high_enter
         ));
-    } else if s.load_percent >= t.elevated_enter {
+    } else if high && load >= t.high_exit {
         reasons.push(format!(
-            "Memory load {} % (Elevated from {} %)",
-            s.load_percent, t.elevated_enter
+            "Memory load {load} %: stays High until below {} %",
+            t.high_exit
+        ));
+    } else if load >= t.elevated_enter {
+        reasons.push(format!(
+            "Memory load {load} % (Elevated from {} %)",
+            t.elevated_enter
+        ));
+    } else if raised && load >= t.elevated_exit {
+        reasons.push(format!(
+            "Memory load {load} %: stays Elevated until below {} %",
+            t.elevated_exit
         ));
     }
-    if s.commit_percent >= t.commit_high_enter {
+    let commit = s.commit_percent;
+    if commit >= t.commit_high_enter {
         reasons.push(format!(
-            "Commit charge {} % of the limit (High from {} %)",
-            s.commit_percent, t.commit_high_enter
+            "Commit charge {commit} % of the limit (High from {} %)",
+            t.commit_high_enter
+        ));
+    } else if high && commit >= t.commit_high_exit {
+        reasons.push(format!(
+            "Commit charge {commit} % of the limit: stays High until below {} %",
+            t.commit_high_exit
         ));
     }
-    if s.budget_percent >= t.budget_enter {
+    let budget = s.budget_percent;
+    if budget >= t.budget_enter {
+        reasons.push(format!("Drift uses {budget} % of its memory budget"));
+    } else if raised && budget >= t.budget_exit {
         reasons.push(format!(
-            "Drift uses {} % of its memory budget",
-            s.budget_percent
+            "Drift uses {budget} % of its memory budget: stays Elevated until below {} %",
+            t.budget_exit
         ));
     }
     if reasons.is_empty() && pressure != MemoryPressure::Normal {
-        reasons.push("Easing off: waiting until memory drops below the exit thresholds".to_owned());
+        reasons.push("Easing off: the level drops after two calm readings".to_owned());
     }
     reasons
 }
@@ -447,10 +473,29 @@ mod tests {
         assert_eq!(r.reasons, vec!["Memory load 88 % (High from 85 %)"]);
         let r = build(72, MemoryPressure::Elevated, &[]);
         assert_eq!(r.reasons, vec!["Memory load 72 % (Elevated from 70 %)"]);
-        // Below every entry threshold but still Elevated: hysteresis.
+        // Below Elevated's entry (70) but above its exit (65): held by hysteresis.
         let r = build(67, MemoryPressure::Elevated, &[]);
+        assert_eq!(
+            r.reasons,
+            vec!["Memory load 67 %: stays Elevated until below 65 %"]
+        );
+        // Below every exit threshold: the level is about to drop.
+        let r = build(60, MemoryPressure::Elevated, &[]);
         assert_eq!(r.reasons.len(), 1);
         assert!(r.reasons[0].starts_with("Easing off"));
+    }
+
+    #[test]
+    fn high_held_by_hysteresis_says_so_instead_of_naming_elevated() {
+        // Seen live: load 83 % while High showed "Elevated from 70 %".
+        let r = build(83, MemoryPressure::High, &[]);
+        assert_eq!(
+            r.reasons,
+            vec!["Memory load 83 %: stays High until below 80 %"]
+        );
+        // Once High has been left, the same reading explains Elevated.
+        let r = build(75, MemoryPressure::Elevated, &[]);
+        assert_eq!(r.reasons, vec!["Memory load 75 % (Elevated from 70 %)"]);
     }
 
     #[test]

@@ -32,7 +32,8 @@ pub struct TabResourceInfo {
     pub is_audible: bool,
     /// Camera, microphone or screen capture in use.
     pub is_capturing: bool,
-    pub is_loading: bool,
+    /// How long the page's current load has been running; `None` when it isn't loading.
+    pub loading_for: Option<Duration>,
     /// Best-effort signal (e.g. a form with typed text); suspension keeps it, discarding loses it.
     pub has_unsaved_input: bool,
     /// Drift has enough saved state (at least the URL) to recreate the tab.
@@ -57,6 +58,9 @@ pub struct ModeTimings {
 const fn secs(s: u64) -> Duration {
     Duration::from_secs(s)
 }
+
+/// How long a load in progress protects a tab from the policy.
+pub const LOADING_PROTECTION: Duration = secs(30);
 
 const fn mins(m: u64) -> Duration {
     Duration::from_secs(m * 60)
@@ -99,7 +103,10 @@ pub fn decide(
     tab: &TabResourceInfo,
 ) -> TabAction {
     // Hard protections: the user is looking at it, or interrupting it would break something.
-    if tab.is_active || tab.is_loading || tab.is_capturing {
+    // A load protects the tab only for a while: some pages never report that they finished
+    // loading while hidden (seen with github.com), and must not stay protected for ever.
+    let loading = tab.loading_for.is_some_and(|d| d < LOADING_PROTECTION);
+    if tab.is_active || loading || tab.is_capturing {
         return TabAction::KeepAlive;
     }
     if (prefs.protect_pinned_tabs && tab.is_pinned) || (prefs.protect_audio_tabs && tab.is_audible)
@@ -183,7 +190,7 @@ mod tests {
             is_pinned: false,
             is_audible: false,
             is_capturing: false,
-            is_loading: false,
+            loading_for: None,
             has_unsaved_input: false,
             can_restore: true,
             inactive_for: idle,
@@ -284,7 +291,7 @@ mod tests {
         let mut capturing = tab(4, mins(60));
         capturing.is_capturing = true;
         let mut loading = tab(5, mins(60));
-        loading.is_loading = true;
+        loading.loading_for = Some(secs(5));
         for t in [active, audible, pinned, capturing, loading] {
             assert_eq!(
                 balanced(MemoryPressure::High, &t),
@@ -424,5 +431,14 @@ mod tests {
         let timings = ModeTimings::for_mode(ResourceMode::Balanced, false);
         let tabs = [tab(1, secs(1)), tab(2, secs(2))];
         assert!(plan(&prefs, &timings, MemoryPressure::Normal, &tabs).is_empty());
+    }
+
+    #[test]
+    fn a_load_that_never_finishes_stops_protecting_the_tab() {
+        let mut stuck = tab(1, mins(60));
+        stuck.loading_for = Some(LOADING_PROTECTION - secs(1));
+        assert_eq!(balanced(MemoryPressure::High, &stuck), TabAction::KeepAlive);
+        stuck.loading_for = Some(LOADING_PROTECTION);
+        assert_eq!(balanced(MemoryPressure::High, &stuck), TabAction::Discard);
     }
 }

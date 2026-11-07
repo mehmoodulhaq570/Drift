@@ -215,7 +215,10 @@ impl Dispatcher {
                 is_pinned: tab.pinned,
                 is_audible: tab.audible,
                 is_capturing: false,
-                is_loading: tab.loading,
+                loading_for: tab.loading.then(|| {
+                    tab.load_started
+                        .map_or(Duration::ZERO, |t| now.saturating_duration_since(t))
+                }),
                 has_unsaved_input: false,
                 can_restore: !tab.url.is_empty(),
                 inactive_for: tab

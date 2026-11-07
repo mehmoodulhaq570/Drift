@@ -99,7 +99,7 @@ mod tests {
             is_pinned: false,
             is_audible: false,
             is_capturing: false,
-            is_loading: false,
+            loading_for: None,
             has_unsaved_input: false,
             can_restore: true,
             inactive_for: Duration::from_secs(minutes * 60),
