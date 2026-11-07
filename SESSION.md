@@ -104,7 +104,11 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    the policy's next action; group memory by process type; pressure level and why; sample cost. Pushed to the
    page as JSON (`Engine::post_json`) on each reading, only while it's the active, loaded tab. Checked live at
    High pressure: 1 report per second, 119–124 MB group, 0.3–0.5 ms per reading.
-5. **Stress test** — site set ×3 (or a memory-hog tool): Normal → Optimize → Protect and back, never the active tab.
+5. 🔄 **Stress test** — `scripts/stress.ps1`, first run 2026-11-07 (`docs/benchmarks/stress-2026-11-07.md`):
+   Normal → Elevated → High reached with 30 tabs, active tab never discarded, no crash, clean exit. Sleeping 29
+   tabs took Drift from 3.5 GB to 0.8 GB RAM in 27 s (High → Elevated). **Not back to Normal**: the machine
+   started at 62 % and the exit is 65 %; sleeping tabs keep commit (4.1 → 3.75 GB). Open: rerun from well below
+   65 % (or `-Copies 1`); GPU process ≈ half of Drift's RAM once tabs sleep.
 6. **Benchmarks** — full §16 run vs. Chrome and Edge on the same machine and site set → `docs/benchmarks/0.4.md`;
    set the 1.0 targets in §16. Monitor overhead < 0.1 % CPU. First comparison done (2026-11-06); still to do:
    - load Chrome's and Edge's tabs in the foreground too (8 s each through the remote-debugging port, 9333/9334),

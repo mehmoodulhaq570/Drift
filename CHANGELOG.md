@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Drift now measures its whole process group: `drift.exe` plus every WebView2 process (browser, renderers, GPU,
   utilities), using the same counters as the benchmark scripts (private working set and private bytes), with a
   breakdown by process type in the debug log.
+- Stress test script `scripts/stress.ps1` (site set ×3 while a helper process pushes memory pressure up and
+  releases it); first results in [docs/benchmarks/stress-2026-11-07.md](docs/benchmarks/stress-2026-11-07.md).
 - Soft memory budget for Drift's process group: a quarter of physical memory. When Drift's processes use more
   RAM than that, pressure rises to Elevated (background tabs sleep after 1 minute in Balanced), even if the rest
   of the system has memory to spare.
