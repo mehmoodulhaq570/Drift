@@ -2,7 +2,7 @@
 
 > Snapshot of where the project stands, for picking up work in a new session.
 > **Last updated:** 2026-11-07 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
-> · **Current milestone:** MVP 0.4 — steps 1–4 done, stress test run (step 5), benchmarks (step 6) next
+> · **Current milestone:** MVP 0.4 — steps 1–4 done, stress test run (step 5), benchmarks (step 6) postponed
 
 ## Where we are
 
@@ -133,12 +133,18 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    tabs took Drift from 3.5 GB to 0.8 GB RAM in 27 s (High → Elevated). **Not back to Normal**: the machine
    started at 62 % and the exit is 65 %; sleeping tabs keep commit (4.1 → 3.75 GB). Open: rerun from well below
    65 % (or `-Copies 1`); GPU process ≈ half of Drift's RAM once tabs sleep.
-6. **Benchmarks** — full §16 run vs. Chrome and Edge on the same machine and site set → `docs/benchmarks/0.4.md`;
-   set the 1.0 targets in §16. Monitor overhead < 0.1 % CPU. First comparison done (2026-11-06); still to do:
+6. ⏸️ **Benchmarks — postponed by the owner (2026-11-07), do later.** Full §16 run vs. Chrome and Edge on the
+   same machine and site set → `docs/benchmarks/0.4.md`; set the 1.0 targets in §16. Monitor overhead < 0.1 % CPU.
+   First comparison done (2026-11-06); still to do:
    - load Chrome's and Edge's tabs in the foreground too (8 s each through the remote-debugging port, 9333/9334),
      then rerun the 3 rounds for a fair all-tabs-running phase;
    - a 15-minute idle phase (Drift's tabs sleep after 10 min; Chrome's and Edge's memory savers);
-   - time to first page painted, a fairer startup comparison than "window responds".
+   - time to first page painted, a fairer startup comparison than "window responds";
+   - monitor cost in a release build (debug was ≈ 0.08 % of a core at 1 s).
+
+   Before running: ask the owner first — it takes about an hour, Chrome and Edge open and close during it, and
+   other browsers should be closed so memory starts low. Use a release build (`cargo build --release`). The
+   script changes above (foreground loading, idle phase, first paint) are not written yet.
 7. **GPU overhead per hidden tab** (deferred) — try `CoreWebView2CompositionController` only if a prototype shows
    it releases hidden views' GPU memory.
 
