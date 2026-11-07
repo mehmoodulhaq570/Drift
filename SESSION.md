@@ -97,8 +97,13 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    over it → Elevated (exit below 95 %); never High on its own. The Windows low-memory notification was already
    wired (immediate High). The 70/85 % load thresholds are unchanged until the stress test (step 5) measures them.
    Not yet seen live: needs a group over 4 GB, which is the stress test's job.
-3. **Policy tuning** — revisit ADR 0005 timings with measurements; a "never sleep these sites" list.
-4. **`drift://performance`** — per-tab state, group memory, current pressure level.
+3. 🔄 **Policy tuning** — the "never sleep these sites" list is done (`never_sleep_sites` in `settings.toml`; a
+   listed site and its subdomains are never suspended or discarded, the low memory target still applies).
+   Timings are unchanged on purpose: they get tuned with the step 5 stress test's measurements.
+4. ✅ **`drift://performance`** — done (ADR 0007): per-tab state, idle time, protections (incl. never-sleep) and
+   the policy's next action; group memory by process type; pressure level and why; sample cost. Pushed to the
+   page as JSON (`Engine::post_json`) on each reading, only while it's the active, loaded tab. Checked live at
+   High pressure: 1 report per second, 119–124 MB group, 0.3–0.5 ms per reading.
 5. **Stress test** — site set ×3 (or a memory-hog tool): Normal → Optimize → Protect and back, never the active tab.
 6. **Benchmarks** — full §16 run vs. Chrome and Edge on the same machine and site set → `docs/benchmarks/0.4.md`;
    set the 1.0 targets in §16. Monitor overhead < 0.1 % CPU. First comparison done (2026-11-06); still to do:

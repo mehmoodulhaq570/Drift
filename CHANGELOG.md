@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- `drift://performance`: a live view of Drift's memory — the whole process group by process type, the pressure
+  level and what caused it, each tab's state, protections and what the policy will do next, and how long a
+  reading takes ([ADR 0007](docs/adr/0007-internal-page-data.md)).
+- "Never sleep these sites": `never_sleep_sites = ["youtube.com"]` under `[resource_preferences]` in
+  `settings.toml`. Tabs on a listed site or its subdomains are never put to sleep or discarded.
 - Drift now measures its whole process group: `drift.exe` plus every WebView2 process (browser, renderers, GPU,
   utilities), using the same counters as the benchmark scripts (private working set and private bytes), with a
   breakdown by process type in the debug log.

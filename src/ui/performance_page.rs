@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use super::new_tab_page::write_if_changed;
 use crate::{
-    models::{ProcessKind, ResourceMode, TabId},
+    models::{ProcessKind, ResourceMode, ResourcePreferences, TabId, url_host},
     performance::{
         group_memory::GroupMemory,
         memory_monitor::SystemMemory,
@@ -46,7 +46,8 @@ pub fn feed_target(active: Option<&BrowserTab>) -> Option<PageLoad> {
 
 /// Everything one report is built from: the latest memory reading and the tabs right now.
 pub struct ReportInput<'a> {
-    pub mode: ResourceMode,
+    /// Mode and the never-sleep list.
+    pub preferences: &'a ResourcePreferences,
     pub pressure: MemoryPressure,
     pub thresholds: Thresholds,
     pub system: &'a SystemMemory,
@@ -138,7 +139,7 @@ pub fn report(input: &ReportInput) -> Report {
         .collect();
     processes.sort_by(|a, b| b.ram_mb.cmp(&a.ram_mb).then(a.kind.cmp(b.kind)));
     Report {
-        mode: mode_label(input.mode),
+        mode: mode_label(input.preferences.mode),
         pressure: pressure_label(input.pressure),
         reasons: reasons(&input.sample, &input.thresholds, input.pressure),
         sample_interval_ms: input.interval.as_millis() as u64,
@@ -161,12 +162,15 @@ pub fn report(input: &ReportInput) -> Report {
         tabs: input
             .tabs
             .iter()
-            .map(|tab| tab_row(tab, actions.get(&tab.id).copied(), input.now))
+            .map(|tab| {
+                let never_sleep = input.preferences.never_sleeps(&url_host(&tab.url));
+                tab_row(tab, actions.get(&tab.id).copied(), never_sleep, input.now)
+            })
             .collect(),
     }
 }
 
-fn tab_row(tab: &BrowserTab, action: Option<TabAction>, now: Instant) -> TabRow {
+fn tab_row(tab: &BrowserTab, action: Option<TabAction>, never_sleep: bool, now: Instant) -> TabRow {
     let active = tab.lifecycle == Lifecycle::Active;
     let mut protections = Vec::new();
     if active {
@@ -180,6 +184,9 @@ fn tab_row(tab: &BrowserTab, action: Option<TabAction>, now: Instant) -> TabRow 
     }
     if tab.loading {
         protections.push("Loading");
+    }
+    if never_sleep {
+        protections.push("Never sleep");
     }
     TabRow {
         title: tab.display_title().to_owned(),
@@ -344,12 +351,21 @@ mod tests {
     }
 
     fn build(load: u32, pressure: MemoryPressure, actions: &[(TabId, TabAction)]) -> Report {
+        build_with(&ResourcePreferences::default(), load, pressure, actions)
+    }
+
+    fn build_with(
+        preferences: &ResourcePreferences,
+        load: u32,
+        pressure: MemoryPressure,
+        actions: &[(TabId, TabAction)],
+    ) -> Report {
         let now = Instant::now();
         let manager = tabs(now);
         let sys = system(load);
         let group = group();
         report(&ReportInput {
-            mode: ResourceMode::Balanced,
+            preferences,
             pressure,
             thresholds: Thresholds::default(),
             system: &sys,
@@ -361,6 +377,17 @@ mod tests {
             actions,
             now,
         })
+    }
+
+    #[test]
+    fn marks_tabs_on_the_never_sleep_list() {
+        let preferences = ResourcePreferences {
+            never_sleep_sites: vec!["c.test".to_owned()],
+            ..ResourcePreferences::default()
+        };
+        let r = build_with(&preferences, 50, MemoryPressure::Normal, &[]);
+        assert_eq!(r.tabs[2].protections, vec!["Never sleep"]);
+        assert!(!r.tabs[1].protections.contains(&"Never sleep"));
     }
 
     #[test]

@@ -405,7 +405,7 @@ impl App {
         let (snapshot, actions) = self.last_reading.as_ref()?;
         let pressure = self.resources.pressure();
         let input = ReportInput {
-            mode: self.resources.preferences().mode,
+            preferences: self.resources.preferences(),
             pressure,
             // The resource manager's classifier runs on the default thresholds.
             thresholds: Thresholds::default(),
