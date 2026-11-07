@@ -37,12 +37,12 @@ allowed action. The engine never decides; the app executes decisions through the
 
 ### Pressure (objective, independent of mode)
 
-`src/performance/pressure.rs` — samples every 5 s; a level changes only after 2 agreeing samples;
+`src/performance/pressure.rs` — samples every 5 s (every 1 s above Normal, since MVP 0.4); a level changes only after 2 agreeing samples;
 exit thresholds sit below entry thresholds (hysteresis); Windows' low-memory notification escalates immediately.
 
 | Level | Enter | Exit |
 |---|---|---|
-| Elevated | memory load ≥ 70 % | < 65 % |
+| Elevated | memory load ≥ 70 %, or Drift's process group (RAM) ≥ its soft budget of 25 % of physical memory | load < 65 % and group < 95 % of budget |
 | High | load ≥ 85 %, or commit ≥ 90 % of limit, or Windows low-memory signal | load < 80 % and commit < 85 % |
 
 ### Differences from the original proposal (and why)

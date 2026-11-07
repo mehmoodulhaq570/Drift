@@ -18,6 +18,8 @@ pub struct MemorySample {
     pub commit_percent: u32,
     /// Windows' own low-memory notification is signalled.
     pub low_memory_signal: bool,
+    /// Drift's process group (RAM) as a share of its soft budget, 0–100+.
+    pub budget_percent: u32,
 }
 
 /// Enter/exit thresholds in percent. Exit is lower than enter (hysteresis).
@@ -30,6 +32,9 @@ pub struct Thresholds {
     pub high_exit: u32,
     pub commit_high_enter: u32,
     pub commit_high_exit: u32,
+    /// Group RAM vs. its soft budget (ARCHITECTURE.md §9.2): over it means Elevated.
+    pub budget_enter: u32,
+    pub budget_exit: u32,
 }
 
 impl Default for Thresholds {
@@ -41,6 +46,8 @@ impl Default for Thresholds {
             high_exit: 80,
             commit_high_enter: 90,
             commit_high_exit: 85,
+            budget_enter: 100,
+            budget_exit: 95,
         }
     }
 }
@@ -103,7 +110,9 @@ impl PressureClassifier {
         if high {
             MemoryPressure::High
         } else if s.load_percent >= t.elevated_enter
-            || (in_elevated_or_high && s.load_percent >= t.elevated_exit)
+            || s.budget_percent >= t.budget_enter
+            || (in_elevated_or_high
+                && (s.load_percent >= t.elevated_exit || s.budget_percent >= t.budget_exit))
         {
             MemoryPressure::Elevated
         } else {
@@ -117,10 +126,15 @@ mod tests {
     use super::*;
 
     fn s(load: u32, commit: u32) -> MemorySample {
+        with_budget(load, commit, 30)
+    }
+
+    fn with_budget(load: u32, commit: u32, budget: u32) -> MemorySample {
         MemorySample {
             load_percent: load,
             commit_percent: commit,
             low_memory_signal: false,
+            budget_percent: budget,
         }
     }
 
@@ -176,7 +190,48 @@ mod tests {
             load_percent: 60,
             commit_percent: 50,
             low_memory_signal: true,
+            budget_percent: 30,
         };
         assert_eq!(c.update(signal), Some(MemoryPressure::High));
+    }
+
+    #[test]
+    fn group_over_its_budget_means_elevated_even_with_free_system_memory() {
+        let mut c = classifier();
+        c.update(with_budget(40, 40, 105));
+        assert_eq!(
+            c.update(with_budget(40, 40, 105)),
+            Some(MemoryPressure::Elevated)
+        );
+        // 97 % of the budget: under entry, over exit, so it stays Elevated.
+        c.update(with_budget(40, 40, 97));
+        assert_eq!(c.update(with_budget(40, 40, 97)), None);
+        assert_eq!(c.level(), MemoryPressure::Elevated);
+        c.update(with_budget(40, 40, 90));
+        assert_eq!(
+            c.update(with_budget(40, 40, 90)),
+            Some(MemoryPressure::Normal)
+        );
+    }
+
+    #[test]
+    fn group_budget_never_raises_pressure_to_high() {
+        let mut c = classifier();
+        c.update(with_budget(40, 40, 300));
+        c.update(with_budget(40, 40, 300));
+        assert_eq!(c.level(), MemoryPressure::Elevated);
+    }
+
+    #[test]
+    fn leaving_high_with_the_group_over_budget_lands_on_elevated() {
+        let mut c = classifier();
+        c.update(with_budget(90, 40, 100));
+        c.update(with_budget(90, 40, 100));
+        assert_eq!(c.level(), MemoryPressure::High);
+        c.update(with_budget(50, 40, 96));
+        assert_eq!(
+            c.update(with_budget(50, 40, 96)),
+            Some(MemoryPressure::Elevated)
+        );
     }
 }

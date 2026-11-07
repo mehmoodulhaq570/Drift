@@ -93,7 +93,10 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    the benchmark scripts' counters: 97–99 MB vs. 102 MB measured from outside (the outside count also includes
    WebView2's crash-reporter process, which `GetProcessInfos` doesn't list). One reading takes 0.2–0.6 ms (debug
    build). Group memory is logged but not used by the policy yet — that's step 2.
-2. **Pressure** — RAM-scaled thresholds and a soft group budget (§9.2); Windows low-memory notification.
+2. ✅ **Pressure** — done on branch `0.4`: soft group budget = 25 % of physical RAM (4 GB on 16 GB); group RAM
+   over it → Elevated (exit below 95 %); never High on its own. The Windows low-memory notification was already
+   wired (immediate High). The 70/85 % load thresholds are unchanged until the stress test (step 5) measures them.
+   Not yet seen live: needs a group over 4 GB, which is the stress test's job.
 3. **Policy tuning** — revisit ADR 0005 timings with measurements; a "never sleep these sites" list.
 4. **`drift://performance`** — per-tab state, group memory, current pressure level.
 5. **Stress test** — site set ×3 (or a memory-hog tool): Normal → Optimize → Protect and back, never the active tab.

@@ -453,7 +453,9 @@ impl App {
         };
         let memory = snapshot.system;
         let tabs = self.browser.resource_info(Instant::now());
-        let tick = self.resources.tick(&memory, &tabs);
+        let tick = self
+            .resources
+            .tick(&memory, snapshot.group.total.ram, &tabs);
         if let Some(pressure) = tick.pressure_changed {
             self.sampler.set_interval(sample_interval(pressure));
             info!(
@@ -464,6 +466,7 @@ impl App {
                 available_mb = memory.available_physical >> 20,
                 low_memory_signal = memory.low_memory_signal,
                 group_ram_mb = snapshot.group.total.ram >> 20,
+                group_budget_mb = memory.group_budget() >> 20,
                 group_commit_mb = snapshot.group.total.commit >> 20,
                 "memory pressure changed"
             );

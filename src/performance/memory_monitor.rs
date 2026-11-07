@@ -40,11 +40,23 @@ impl SystemMemory {
         (self.commit_used.saturating_mul(100) / self.commit_limit) as u32
     }
 
-    pub fn sample(&self) -> MemorySample {
+    /// Soft budget for Drift's whole process group: a quarter of physical memory
+    /// (ARCHITECTURE.md §9.2; initial value, tuned by the 0.4 stress test).
+    pub fn group_budget(&self) -> u64 {
+        self.total_physical / 4
+    }
+
+    /// `group_ram`: private working set of Drift's process group, in bytes.
+    pub fn sample(&self, group_ram: u64) -> MemorySample {
+        let budget_percent = group_ram
+            .saturating_mul(100)
+            .checked_div(self.group_budget())
+            .map_or(0, |p| u32::try_from(p).unwrap_or(u32::MAX));
         MemorySample {
             load_percent: self.load_percent,
             commit_percent: self.commit_percent(),
             low_memory_signal: self.low_memory_signal,
+            budget_percent,
         }
     }
 }
