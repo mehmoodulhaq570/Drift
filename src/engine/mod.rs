@@ -45,6 +45,15 @@ pub trait Engine {
     /// Wakes a suspended view; harmless if it isn't suspended.
     fn resume(&mut self, tab: TabId) -> Result<(), EngineError>;
     fn set_muted(&mut self, tab: TabId, muted: bool) -> Result<(), EngineError>;
+    /// Sends `json` to the page as a message event (Drift's internal pages), but only while the
+    /// view is showing `expected_url`, so a page the user navigated to never receives it.
+    /// Returns whether it was sent.
+    fn post_json(
+        &mut self,
+        tab: TabId,
+        expected_url: &str,
+        json: &str,
+    ) -> Result<bool, EngineError>;
     /// Must be called when the host window moves so popups and IME position correctly.
     fn parent_window_moved(&mut self);
     /// Closes every view and releases the engine; safe to call more than once.

@@ -10,6 +10,31 @@ use crate::models::TabId;
 pub const INTERNAL_HOST: &str = "drift.internal";
 /// The local new-tab page.
 pub const NEW_TAB_URL: &str = "https://drift.internal/newtab.html";
+/// The performance page: tab states, process-group memory and memory pressure.
+pub const PERFORMANCE_URL: &str = "https://drift.internal/performance.html";
+
+/// Drift's internal pages: the `drift://` name the user types and sees, and the URL served.
+const INTERNAL_PAGES: [(&str, &str); 2] = [
+    ("drift://newtab", NEW_TAB_URL),
+    ("drift://performance", PERFORMANCE_URL),
+];
+
+/// The served URL for a `drift://` name (case-insensitive, trailing `/` allowed).
+pub fn internal_page_url(name: &str) -> Option<&'static str> {
+    let name = name.trim_end_matches('/');
+    INTERNAL_PAGES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(name))
+        .map(|(_, url)| *url)
+}
+
+/// The `drift://` name of an internal page's URL.
+fn internal_page_name(url: &str) -> Option<&'static str> {
+    INTERNAL_PAGES
+        .iter()
+        .find(|(_, page)| *page == url)
+        .map(|(alias, _)| *alias)
+}
 const NEW_TAB_TITLE: &str = "New Tab";
 /// How many closed tabs Ctrl+Shift+T can bring back.
 const CLOSED_TABS_KEPT: usize = 25;
@@ -85,6 +110,10 @@ impl BrowserTab {
         self.url == NEW_TAB_URL
     }
 
+    pub fn is_performance_page(&self) -> bool {
+        self.url == PERFORMANCE_URL
+    }
+
     /// Title for the tab strip and window: the page title, else its URL; "New Tab" for the
     /// new-tab page.
     pub fn display_title(&self) -> &str {
@@ -97,12 +126,13 @@ impl BrowserTab {
         }
     }
 
-    /// Text for the address bar: empty on the new-tab page so the user can type straight away.
+    /// Text for the address bar: empty on the new-tab page so the user can type straight away,
+    /// the `drift://` name on other internal pages.
     pub fn display_url(&self) -> &str {
         if self.is_new_tab_page() {
             ""
         } else {
-            &self.url
+            internal_page_name(&self.url).unwrap_or(&self.url)
         }
     }
 }
@@ -514,5 +544,24 @@ mod tests {
         let (mut m, ids) = manager(1);
         m.close(ids[0], Instant::now());
         assert_eq!(m.open(NEW_TAB_URL.into()), TabId(2));
+    }
+
+    #[test]
+    fn internal_pages_resolve_and_display_by_their_drift_name() {
+        assert_eq!(
+            internal_page_url("drift://performance"),
+            Some(PERFORMANCE_URL)
+        );
+        assert_eq!(
+            internal_page_url("DRIFT://Performance/"),
+            Some(PERFORMANCE_URL)
+        );
+        assert_eq!(internal_page_url("drift://newtab"), Some(NEW_TAB_URL));
+        assert_eq!(internal_page_url("drift://nope"), None);
+        let mut tabs = TabManager::new();
+        let id = tabs.open(PERFORMANCE_URL.to_owned());
+        let tab = tabs.get(id).unwrap();
+        assert!(tab.is_performance_page());
+        assert_eq!(tab.display_url(), "drift://performance");
     }
 }

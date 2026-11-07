@@ -2,6 +2,8 @@
 
 use std::net::Ipv4Addr;
 
+use crate::tabs::manager::internal_page_url;
+
 /// A search provider with a `{query}` placeholder in its URL template.
 #[derive(Clone, Copy, Debug)]
 pub struct SearchEngine {
@@ -42,6 +44,8 @@ pub enum InputError {
     Empty,
     /// `javascript:`, `data:` and similar are never accepted from the address bar.
     BlockedScheme,
+    /// A `drift://` page that doesn't exist.
+    UnknownInternalPage,
 }
 
 const ALLOWED_SCHEMES: [&str; 4] = ["http", "https", "file", "about"];
@@ -54,6 +58,11 @@ pub fn resolve(input: &str, search: &SearchEngine) -> Result<Resolved, InputErro
     }
     if let Some((scheme, _)) = text.split_once(':') {
         let scheme = scheme.to_ascii_lowercase();
+        if scheme == "drift" {
+            return internal_page_url(text)
+                .map(|url| Resolved::Url(url.to_owned()))
+                .ok_or(InputError::UnknownInternalPage);
+        }
         if ALLOWED_SCHEMES.contains(&scheme.as_str()) {
             return Ok(Resolved::Url(text.to_owned()));
         }
@@ -188,5 +197,20 @@ mod tests {
     #[test]
     fn non_ascii_queries_are_utf8_percent_encoded() {
         assert_eq!(go("ü ö"), search("%C3%BC+%C3%B6"));
+    }
+
+    #[test]
+    fn drift_scheme_opens_internal_pages() {
+        let g = SearchEngine::GOOGLE;
+        assert_eq!(
+            resolve("drift://performance", &g),
+            Ok(Resolved::Url(
+                "https://drift.internal/performance.html".to_owned()
+            ))
+        );
+        assert_eq!(
+            resolve("drift://settings", &g),
+            Err(InputError::UnknownInternalPage)
+        );
     }
 }

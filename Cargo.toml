@@ -9,6 +9,9 @@ publish = false
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
+# JSON for Drift's internal pages (`drift://performance` receives its data as a web message);
+# tab titles and URLs are arbitrary text, so the escaping must be right.
+serde_json = "1"
 thiserror = "2"
 toml = "1.1.8"
 tracing = "0.1"

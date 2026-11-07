@@ -13,12 +13,17 @@ pub fn render(search_template: &str) -> String {
 
 /// Writes the page into `folder` unless it is already up to date.
 pub fn install(folder: &Path, html: &str) -> io::Result<()> {
-    let path = folder.join(FILE_NAME);
-    if std::fs::read_to_string(&path).is_ok_and(|current| current == html) {
+    write_if_changed(folder, FILE_NAME, html)
+}
+
+/// Writes an internal page into `folder` unless the file already has these contents.
+pub fn write_if_changed(folder: &Path, file_name: &str, contents: &str) -> io::Result<()> {
+    let path = folder.join(file_name);
+    if std::fs::read_to_string(&path).is_ok_and(|current| current == contents) {
         return Ok(());
     }
     std::fs::create_dir_all(folder)?;
-    std::fs::write(path, html)
+    std::fs::write(path, contents)
 }
 
 /// Escapes text for use inside a double-quoted JavaScript string in an HTML `<script>`.
