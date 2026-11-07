@@ -520,8 +520,9 @@ UI thread) whenever that list changes, and runs the policy on each reading.
 ### 9.4 User controls — resource modes (ADR 0005)
 
 **Performance · Balanced (default) · Memory Saver**, stored in `settings.toml` under `[resource_preferences]`
-with `automatic_tab_suspension`, `protect_pinned_tabs`, `protect_audio_tabs`. Edited by hand until the
-`drift://settings` page (MVP 0.5); later additions: "never sleep these sites" list, sleeping indicator toggle.
+with `automatic_tab_suspension`, `protect_pinned_tabs`, `protect_audio_tabs` and `never_sleep_sites` (MVP 0.4: a list
+of sites whose tabs are never suspended or discarded; subdomains included). Edited by hand until the
+`drift://settings` page (MVP 0.5); later addition: sleeping indicator toggle.
 
 ---
 

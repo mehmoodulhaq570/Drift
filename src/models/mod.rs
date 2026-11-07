@@ -13,5 +13,5 @@ pub use ids::TabId;
 pub use keys::{KeyChord, KeyDisposition};
 pub use navigation::{LoadOutcome, NavError};
 pub use process::{EngineProcess, ProcessKind};
-pub use resource::{ResourceMode, ResourcePreferences};
+pub use resource::{ResourceMode, ResourcePreferences, url_host};
 pub use session::{Session, SessionTab};

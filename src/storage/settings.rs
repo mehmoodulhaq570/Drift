@@ -25,6 +25,8 @@ const HEADER: &str = "\
 #   performance  - keep background tabs running longer; discard only as a last resort
 #   balanced     - adapt to system memory pressure
 #   memory_saver - put inactive tabs to sleep sooner
+# never_sleep_sites = [\"youtube.com\", \"music.example.com\"]
+#   tabs on these sites (and their subdomains) are never put to sleep or discarded
 
 ";
 
@@ -101,6 +103,23 @@ mod tests {
         // Unspecified keys keep their defaults.
         assert!(s.resource_preferences.automatic_tab_suspension);
         assert!(s.resource_preferences.protect_audio_tabs);
+    }
+
+    #[test]
+    fn reads_never_sleep_sites_and_old_files_without_them() {
+        let s = parse(
+            r#"
+            [resource_preferences]
+            never_sleep_sites = ["youtube.com", "*.example.org"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.resource_preferences.never_sleep_sites,
+            vec!["youtube.com".to_owned(), "*.example.org".to_owned()]
+        );
+        let old = parse("[resource_preferences]\nmode = \"balanced\"").unwrap();
+        assert!(old.resource_preferences.never_sleep_sites.is_empty());
     }
 
     #[test]

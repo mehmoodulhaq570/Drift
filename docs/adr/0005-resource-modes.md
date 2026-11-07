@@ -20,6 +20,9 @@ allowed action. The engine never decides; the app executes decisions through the
 
 ### Timings (initial values, tuned in MVP 0.4)
 
+Unchanged so far in 0.4: there are no new measurements to tune them with yet. They are revisited after the
+0.4 stress test (Normal → Optimize → Protect and back, ARCHITECTURE.md §18), not before.
+
 | | Performance | **Balanced** | Memory Saver |
 |---|---|---|---|
 | ReduceMemory (Low target) after | 10 min | **30 s** | 10 s |
@@ -32,6 +35,10 @@ allowed action. The engine never decides; the app executes decisions through the
 
 - **Never touched:** the active tab, loading tabs, tabs capturing camera/mic/screen.
 - **Protected by preference (on by default):** pinned tabs, audible tabs.
+- **Never-sleep sites** (`never_sleep_sites`, empty by default, MVP 0.4): tabs whose page is on a listed site are
+  never suspended or discarded, at any pressure; the free low memory target still applies. An entry covers the
+  site and its subdomains (`youtube.com` matches `www.youtube.com`, not `notyoutube.com`), case-insensitively;
+  full URLs and `*.` prefixes are accepted. Matched on the tab's current URL each tick.
 - **Capped at Suspend (never discarded):** tabs with unsaved input, tabs without restore data.
 - `automatic_tab_suspension = false` caps every tab at ReduceMemory (the free, invisible tier).
 

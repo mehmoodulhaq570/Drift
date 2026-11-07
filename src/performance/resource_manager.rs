@@ -103,6 +103,7 @@ mod tests {
             has_unsaved_input: false,
             can_restore: true,
             inactive_for: Duration::from_secs(minutes * 60),
+            host: String::new(),
         }
     }
 

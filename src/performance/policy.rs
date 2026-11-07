@@ -38,6 +38,8 @@ pub struct TabResourceInfo {
     /// Drift has enough saved state (at least the URL) to recreate the tab.
     pub can_restore: bool,
     pub inactive_for: Duration,
+    /// Lower-case host of the tab's page (empty if none), for the never-sleep list.
+    pub host: String,
 }
 
 /// Per-mode timings. `None` means "never, at this pressure level".
@@ -128,6 +130,10 @@ pub fn decide(
     if !tab.can_restore || tab.has_unsaved_input {
         action = action.min(TabAction::Suspend);
     }
+    // The user asked for this site to keep running; the low memory target doesn't stop it.
+    if prefs.never_sleeps(&tab.host) {
+        action = action.min(TabAction::ReduceMemory);
+    }
     action
 }
 
@@ -181,6 +187,7 @@ mod tests {
             has_unsaved_input: false,
             can_restore: true,
             inactive_for: idle,
+            host: "example.com".to_owned(),
         }
     }
 
@@ -286,6 +293,69 @@ mod tests {
                 t.id
             );
         }
+    }
+
+    #[test]
+    fn never_sleep_sites_keep_running_under_any_pressure() {
+        let mut music = tab(1, mins(60));
+        music.host = "music.youtube.com".to_owned();
+        let other = tab(2, mins(60));
+        let prefs = ResourcePreferences {
+            never_sleep_sites: vec!["youtube.com".to_owned()],
+            ..ResourcePreferences::default()
+        };
+        for mode in [
+            ResourceMode::Performance,
+            ResourceMode::Balanced,
+            ResourceMode::MemorySaver,
+        ] {
+            let timings = ModeTimings::for_mode(mode, false);
+            for pressure in [
+                MemoryPressure::Normal,
+                MemoryPressure::Elevated,
+                MemoryPressure::High,
+            ] {
+                // Capped at the free, invisible tier.
+                assert_eq!(
+                    decide(&prefs, &timings, pressure, &music),
+                    TabAction::ReduceMemory,
+                    "{mode:?} {pressure:?}"
+                );
+            }
+            assert_eq!(
+                decide(&prefs, &timings, MemoryPressure::High, &other),
+                TabAction::Discard,
+                "{mode:?}: other sites are unaffected"
+            );
+        }
+        // Not idle long enough for the low memory target: left alone entirely.
+        let mut fresh = tab(3, Duration::from_secs(1));
+        fresh.host = "www.youtube.com".to_owned();
+        let timings = ModeTimings::for_mode(ResourceMode::Balanced, false);
+        assert_eq!(
+            decide(&prefs, &timings, MemoryPressure::High, &fresh),
+            TabAction::KeepAlive
+        );
+    }
+
+    #[test]
+    fn never_sleep_tabs_do_not_use_the_discard_budget() {
+        let mut kept = tab(1, mins(90));
+        kept.host = "youtube.com".to_owned();
+        let other = tab(2, mins(60));
+        let prefs = ResourcePreferences {
+            never_sleep_sites: vec!["youtube.com".to_owned()],
+            ..ResourcePreferences::default()
+        };
+        let timings = ModeTimings::for_mode(ResourceMode::Balanced, false);
+        let plan = plan(&prefs, &timings, MemoryPressure::High, &[kept, other]);
+        assert_eq!(
+            plan,
+            vec![
+                (TabId(1), TabAction::ReduceMemory),
+                (TabId(2), TabAction::Discard)
+            ]
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
-    models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId},
+    models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId, url_host},
     performance::policy::{TabAction, TabResourceInfo},
     tabs::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
@@ -212,6 +212,7 @@ impl Dispatcher {
                     .last_active
                     .map(|t| now.saturating_duration_since(t))
                     .unwrap_or(Duration::ZERO),
+                host: url_host(&tab.url),
             })
             .collect()
     }
@@ -1195,6 +1196,17 @@ mod tests {
         let info = d.resource_info(Instant::now());
         assert_eq!(info.len(), 2);
         assert!(!info[0].is_active && info[1].is_active);
+    }
+
+    #[test]
+    fn resource_info_reports_the_current_host() {
+        let (mut d, _engine) = running();
+        assert_eq!(d.resource_info(Instant::now())[0].host, "start.test");
+        d.handle(EngineEvent::SourceChanged {
+            tab: TabId(1),
+            url: "https://www.YouTube.com/watch?v=1".into(),
+        });
+        assert_eq!(d.resource_info(Instant::now())[0].host, "www.youtube.com");
     }
 
     /// Tab 1 is a background tab with a live view; tab 2 (new-tab page) is active.
