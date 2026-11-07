@@ -33,8 +33,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `scripts/diag-gpu.ps1` (GPU process with 1 vs. 10 tabs, before and after Drift's tab actions).
 - Developer command 5 resumes the automatic resource policy, so benchmarks can measure default behaviour
   after a controlled setup.
+- ADR 0007: how internal pages get live data (`Engine::post_json`, sent only to the active, loaded page).
+- Dependency `serde_json`, for exact escaping of tab titles and URLs sent to `drift://performance`.
+
+### Changed
+- A page that is loading protects its tab from the resource policy for 30 seconds only. Before, a page that
+  never reported finishing its load kept its tab awake for good, even under high memory pressure.
+
+### Fixed
+- A tab stuck "loading" was never put to sleep or discarded: github.com, loaded in a background tab, never
+  reported that it had finished loading, so its tab stayed protected for over 100 seconds at High pressure.
+- `drift://performance` gave the wrong reason when pressure was held by hysteresis (memory load 83 % at High
+  read "Elevated from 70 %"); it now says "stays High until below 80 %".
 
 ### Known issues
+- After a stress test with 30 tabs, pressure did not return to Normal: the machine started at 62 % memory load,
+  the Normal exit threshold is 65 %, and 30 sleeping tabs still hold about 0.8 GB of RAM and 3.75 GB of commit.
+- With every tab asleep, the GPU process is about half of Drift's remaining RAM (365 of ~780 MB at 30 tabs).
+- 2 of 30 page loads failed in the stress test (`error=Other`), and switching tabs quickly logs "focus view
+  failed" warnings while a view is still being created; neither investigated yet.
 - Drift's GPU process grows by about 10–15 MB per hidden tab (each tab is its own WebView2 controller);
   Edge's barely grows. A low memory target, suspending and shrinking hidden views to 0×0 did not release it;
   only closing the view does. Hosting views with a composition controller is deferred until a prototype shows

@@ -1,7 +1,8 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-06 · **Version:** 0.3.0 · **Current milestone:** MVP 0.4 (started: comparison benchmarks)
+> **Last updated:** 2026-11-07 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
+> · **Current milestone:** MVP 0.4 — steps 1–4 done, stress test run (step 5), benchmarks (step 6) next
 
 ## Where we are
 
@@ -12,7 +13,7 @@
 | MVP 0.2 — Native browser UI | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.2.md`) |
 | MVP 0.3 — Tab management | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.3.md`) |
 | Resource modes (ADR 0005) | ✅ Stages 1–6 done (decisions executed since 0.3); settings UI is MVP 0.5 |
-| MVP 0.4 — Adaptive memory & performance | 🔄 **In progress** — first Chrome/Edge comparison done (`docs/benchmarks/compare-2026-11-06.md`) |
+| MVP 0.4 — Adaptive memory & performance | 🔄 **In progress** on branch `0.4` — process-group memory, budget, never-sleep list, `drift://performance`, stress test done; full benchmarks next |
 | MVP 0.5 – 1.0 | Planned |
 
 Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone branch, merged when done.
@@ -26,6 +27,13 @@ Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone b
   pressure; audible, loading, pinned and active tabs are protected. Moon badge + "N sleeping" pill.
 - Session saved on every change and restored lazily at startup, also after a crash.
 
+Added on branch `0.4` (not released yet):
+- A monitor thread measures system memory and Drift's whole process group (`drift.exe` + every WebView2
+  process, by type) every 5 s, every 1 s above Normal pressure.
+- Soft memory budget for the group (25 % of RAM): over it → Elevated pressure.
+- `never_sleep_sites` in `settings.toml`; a loading page protects its tab for 30 s only.
+- `drift://performance`: live memory, pressure and its reason, per-tab state and the policy's next action.
+
 ## Decisions (`docs/adr/`)
 
 - **0001** Native chrome: Win32 custom frame + Direct2D/DirectWrite; native EDIT for text input; the window must
@@ -36,6 +44,8 @@ Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone b
 - **0005** Resource modes: Performance · **Balanced (default)** · Memory Saver.
 - **0006** Chrome hosting: layered address field, page-host child window (rounded card), queued window actions,
   adopted popups.
+- **0007** Internal page data: `drift://` pages are static files in `pages\`; live data goes in as JSON through
+  `Engine::post_json`, checked against the view's URL, only to the active, loaded page.
 
 ## Measurements (`docs/benchmarks/`)
 
@@ -55,6 +65,12 @@ Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone b
 - **GPU overhead** (`scripts/diag-gpu.ps1`): Drift's GPU process grows ~10–15 MB per hidden tab (~100 MB at 10
   tabs); Edge's doesn't. A low memory target, `TrySuspend` and 0×0 bounds don't release it (0×0 reverted); only
   closing the view does.
+- **0.4 group measurement** (2026-11-07): Drift's own reading 97–99 MB RAM / 144 MB commit vs. 102 / 148 MB
+  measured from outside (the outside count includes WebView2's crash reporter, which `GetProcessInfos` omits).
+- **Stress test** (2026-11-07, 30 tabs, debug build, `docs/benchmarks/stress-2026-11-07.md`): loading pushed the
+  machine 62 → 87 % (High); sleeping 29 tabs cut Drift from 3.5 GB to 0.8 GB RAM in 27 s (→ Elevated), commit
+  only 4.1 → 3.75 GB; never back to Normal (exit 65 %). GPU process 364–397 MB at 30 tabs, about half of Drift's
+  RAM once the tabs sleep. Monitor: 0.8 ms per reading on average (max 18.8 ms), ≈ 0.08 % of a core at 1 s.
 
 ## Code map (`src/`)
 
@@ -65,14 +81,14 @@ Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone b
 | `tabs/` | `manager.rs` (records, order, pinned group, closed stack), `lifecycle.rs` (pure state machine) |
 | `services/` | `session_writer.rs` (background thread, coalesced atomic writes) |
 | `engine/` | `Engine` trait, `webview2.rs` (the only WebView2 code), `fake.rs` (test engine) |
-| `performance/` | Memory monitor, pressure classifier, pure policy, resource manager |
+| `performance/` | `memory_monitor.rs` (system memory), `sampler.rs` (monitor thread), `group_memory.rs` (pure: sums, budget interval, process reconcile), `pressure.rs`, `policy.rs` (pure), `resource_manager.rs` |
 | `storage/` | `settings.toml`, `session.toml` |
-| `platform/` | Custom frame, Direct2D/WIC canvas, keyboard, paths — `unsafe` lives here and in `engine/` |
-| `ui/` | Pure layout + hit testing (`chrome`, `tab_strip`, `toolbar`), `renderer.rs`, tokens, icons, address field, new-tab page |
-| `models/` | Plain data: ids, geometry, keys, navigation, resource prefs, session |
+| `platform/` | Custom frame, Direct2D/WIC canvas, keyboard, paths, `process.rs` (process memory counters) — `unsafe` lives here and in `engine/` |
+| `ui/` | Pure layout + hit testing (`chrome`, `tab_strip`, `toolbar`), `renderer.rs`, tokens, icons, address field, new-tab page, `performance_page.rs` (pure report builder; page in `assets/pages/performance.html`) |
+| `models/` | Plain data: ids, geometry, keys, navigation, resource prefs (incl. never-sleep matching), engine processes, session |
 
-Tests: **140 unit tests** (30 dispatcher tests on the fake engine, every lifecycle transition);
-`cargo clippy --all-targets -D warnings` clean.
+Tests: **170 unit tests** (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
+group budget, never-sleep matching, the performance report); `cargo clippy --all-targets -D warnings` clean.
 
 ## Open items
 
@@ -83,6 +99,12 @@ Tests: **140 unit tests** (30 dispatcher tests on the fake engine, every lifecyc
 - [ ] Tab strip: no scroll arrows when tabs overflow; address field: long selected URLs show their end
   (standard EDIT behaviour), no suggestions.
 - [ ] Settings for search engine, theme override and home page are not in `settings.toml` yet.
+- [ ] Stress test "back to Normal" not shown yet: rerun from well below 65 % memory load (or `-Copies 1`).
+- [ ] github.com never reported finishing its load in a hidden tab (cause unknown; the 30 s cap limits the damage).
+- [ ] 2 of 30 loads failed in the stress test (`error=Other`); "focus view failed" warnings when switching to a
+  tab whose view is still being created.
+- [ ] Monitor cost in a release build not measured (debug: ≈ 0.08 % of a core at 1 s, target < 0.1 %).
+- [ ] `drift://performance` shows tabs but not yet the never-sleep list itself or a way to edit it (MVP 0.5).
 
 ## What to do next — MVP 0.4: Adaptive memory & performance
 
@@ -99,7 +121,9 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    Not yet seen live: needs a group over 4 GB, which is the stress test's job.
 3. 🔄 **Policy tuning** — the "never sleep these sites" list is done (`never_sleep_sites` in `settings.toml`; a
    listed site and its subdomains are never suspended or discarded, the low memory target still applies).
-   Timings are unchanged on purpose: they get tuned with the step 5 stress test's measurements.
+   A loading page now protects its tab for 30 s only (`LOADING_PROTECTION`; found live: github.com never
+   finished loading while hidden). ADR 0005 timings are unchanged: the stress test didn't give a reason to move
+   them yet; revisit with the step 6 benchmarks (15-minute idle phase).
 4. ✅ **`drift://performance`** — done (ADR 0007): per-tab state, idle time, protections (incl. never-sleep) and
    the policy's next action; group memory by process type; pressure level and why; sample cost. Pushed to the
    page as JSON (`Engine::post_json`) on each reading, only while it's the active, loaded tab. Checked live at
@@ -133,7 +157,10 @@ pwsh scripts/bench-tabs.ps1                               # memory per tab state
 pwsh scripts/bench-full.ps1                               # vs. Chrome and Edge (3 rounds, ~1 h)
 pwsh scripts/diag-processes.ps1                           # memory by process type, Drift vs. Edge
 pwsh scripts/diag-gpu.ps1                                 # GPU process with 1 vs. 10 tabs
+pwsh scripts/stress.ps1                                   # 30 tabs under memory pressure (~10 min, needs < 65 % load)
 ```
+
+In Drift, `drift://performance` shows live memory, pressure and per-tab policy decisions.
 
 Read first: `.claude/CLAUDE.md` → `docs/ARCHITECTURE.md` §8–§10 and §18 → `docs/design/tokens.md`.
 
@@ -142,4 +169,13 @@ focus or screenshot other apps). Posted key messages can't carry Ctrl/Shift (`Ge
 (`keybd_event`, `SetCursorPos`) only when the owner asks, with Drift verified in front before every key.
 `DRIFT_DEV_COMMANDS=1` + `WM_APP+10` drives tab states for tests (1 sleep, 2 discard, 3 select index, 4 reduce,
 5 resume the automatic policy).
-Tests that write `session.toml` or `settings.toml` must back them up and restore them.
+Tests that write `session.toml` or `settings.toml` must back them up and restore them — and close Drift
+before restoring, since it saves its session on exit.
+Lessons from 2026-11-07:
+- In PowerShell, find Drift's window with `$p.MainWindowHandle` (after `$p.Refresh()`), not `FindWindow(class,
+  $null)`: PowerShell passes `$null` as an empty string, so the lookup fails while Drift keeps running.
+- Ask before resizing Drift's window for a capture (a 1700×2000 window covers most of the screen), and ask the
+  owner not to click in it during a timed test: switching tabs resets the idle timers.
+- The stress test needs the machine below 65 % memory load at the start (close other browsers first).
+- Parallel work: forks in git worktrees under `.claude/worktrees/` (git-ignored); they may start from an old
+  commit, so check the base; only one fork may run Drift at a time (shared profile).
