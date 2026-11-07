@@ -25,6 +25,7 @@ pub enum Call {
     TrySuspend(TabId),
     Resume(TabId),
     SetMuted(TabId, bool),
+    PostJson(TabId, String),
     CloseAll,
 }
 
@@ -166,6 +167,16 @@ impl Engine for FakeEngine {
     fn set_muted(&mut self, tab: TabId, muted: bool) -> Result<(), EngineError> {
         self.record(Call::SetMuted(tab, muted));
         Ok(())
+    }
+
+    fn post_json(
+        &mut self,
+        tab: TabId,
+        _expected_url: &str,
+        json: &str,
+    ) -> Result<bool, EngineError> {
+        self.record(Call::PostJson(tab, json.to_owned()));
+        Ok(true)
     }
 
     fn parent_window_moved(&mut self) {}

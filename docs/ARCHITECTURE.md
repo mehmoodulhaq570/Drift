@@ -189,6 +189,7 @@ drift-browser/
       ├─ progress.rs            Loading indicator
       ├─ menus.rs  context_menu.rs
       ├─ new_tab_page.rs        Local new-tab page (served via virtual host)
+      ├─ performance_page.rs    drift://performance: page file + pure report builder (ADR 0007)
       └─ settings_ui.rs
 ```
 
@@ -313,7 +314,7 @@ Pure function: `resolve(input: &str, search: &SearchEngine) -> Resolved`.
 |---|---|
 | `https://example.com` | URL as-is |
 | `example.com`, `localhost:3000`, `192.168.1.1` | Prefix `https://` (`http://` for localhost/IP) |
-| `drift://settings` | Internal page |
+| `drift://performance` | Internal page, served as `https://drift.internal/performance.html` (the address bar shows the `drift://` name); unknown `drift://` names are rejected |
 | `rust ownership`, `what is rust?` | Search URL |
 | `file:///C:/…` | Allowed, local file |
 | `javascript:…` | Rejected from omnibox |
@@ -702,7 +703,9 @@ on exit. Contains the active index and per-tab `{ url, title, pinned, muted }`; 
 ## 14. Security & privacy
 
 - WebView2 sandbox and site isolation stay on; no flags weakening them.
-- Host ↔ page messaging (`WebMessageReceived`) only enabled for internal `drift://` pages, with origin checks on every message.
+- Host → page messaging (`Engine::post_json`, ADR 0007) only to internal pages, and only after the engine checked the view's
+  current URL is that page. Page → host messaging (`WebMessageReceived`), when added, only for internal pages, with origin
+  checks on every message.
 - No host objects injected into arbitrary websites.
 - Omnibox rejects `javascript:` URLs; internal pages are not navigable from web content.
 - Default tracking prevention: **Balanced** (WebView2 `PreferredTrackingPreventionLevel`).
@@ -884,7 +887,8 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 - `MemoryUsageTargetLevel::Low` for background tabs under Optimize.
 - Windows low-memory notification handling.
 - Performance settings: memory saver mode, sleep timer, never-sleep site list.
-- Internal `drift://performance` page: per-tab state, group memory, current pressure level.
+- Internal `drift://performance` page: per-tab state, group memory, current pressure level. ✅ (ADR 0007: static page,
+  pure report, JSON web message on every reading while it is the active tab)
 - Benchmark harness `scripts/bench.ps1` + report.
 - Profiling pass on startup and tab switching.
 

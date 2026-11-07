@@ -187,6 +187,16 @@ impl Dispatcher {
         self.engine.close_all();
     }
 
+    /// Sends JSON to an internal page shown in `tab` (see `Engine::post_json`).
+    pub fn post_json(
+        &mut self,
+        tab: TabId,
+        expected_url: &str,
+        json: &str,
+    ) -> Result<bool, EngineError> {
+        self.engine.post_json(tab, expected_url, json)
+    }
+
     /// The engine's processes, for measuring the process group's memory.
     pub fn engine_processes(&self) -> Vec<EngineProcess> {
         let mut processes = self.engine.processes();

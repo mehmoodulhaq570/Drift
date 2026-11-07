@@ -329,6 +329,24 @@ impl Engine for WebView2Engine {
         Ok(())
     }
 
+    fn post_json(
+        &mut self,
+        tab: TabId,
+        expected_url: &str,
+        json: &str,
+    ) -> std::result::Result<bool, EngineError> {
+        let view = self.view(tab)?;
+        // SAFETY: UI-thread calls on a live webview; the message is delivered asynchronously.
+        unsafe {
+            let source = take_string(|p| view.webview.Source(p))?;
+            if source != expected_url {
+                return Ok(false);
+            }
+            view.webview.PostWebMessageAsJson(&HSTRING::from(json))?;
+        }
+        Ok(true)
+    }
+
     fn parent_window_moved(&mut self) {
         let views: Vec<View> = self.ctx.shared.borrow().views.values().cloned().collect();
         for view in views {

@@ -6,6 +6,7 @@ pub mod chrome;
 pub mod icons;
 pub mod layout;
 pub mod new_tab_page;
+pub mod performance_page;
 pub mod renderer;
 pub mod tab_strip;
 pub mod theme;

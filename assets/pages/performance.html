@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="color-scheme" content="light dark">
+<title>Performance</title>
+<style>
+  /* Tokens: docs/design/tokens.md (light / dark). */
+  :root {
+    --page: #FFFFFF; --text: #16171A; --text2: #5A5E66; --tile: #F1F2F4; --line: rgba(0,0,0,0.07);
+    --accent: #5B5BF0; --accent-soft: #ECECFE; --on-soft: #3D3DC4; --sleeping: #7A7F88;
+    --warn: #B35C00; --danger: #C42B1C;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #16171A; --text: #F3F4F6; --text2: #A6ABB3; --tile: #24262B; --line: rgba(255,255,255,0.07);
+      --accent: #8E8EFF; --accent-soft: rgba(142,142,255,0.16); --on-soft: #B9B9FF; --sleeping: #8D929B;
+      --warn: #FFB459; --danger: #FF6B5B;
+    }
+  }
+  html, body { margin: 0; background: var(--page); color: var(--text); }
+  body {
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 13px;
+    line-height: 18px; padding: 32px 40px 40px; box-sizing: border-box; max-width: 1080px; margin: 0 auto;
+  }
+  h1 {
+    margin: 0 0 4px; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  h2 { margin: 0 0 12px; font-size: 14px; line-height: 20px; font-weight: 600; }
+  .sub { color: var(--text2); margin: 0 0 24px; }
+  .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 24px; }
+  .card { background: var(--tile); border-radius: 12px; padding: 16px 20px; }
+  .big { font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; font-size: 24px;
+    line-height: 32px; font-weight: 600; }
+  .muted { color: var(--text2); }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 10px; font-size: 12px; font-weight: 600;
+    background: var(--accent-soft); color: var(--on-soft); }
+  .pill.Elevated { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+  .pill.High { color: var(--danger); background: color-mix(in srgb, var(--danger) 14%, transparent); }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); margin: 10px 0 6px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width 167ms cubic-bezier(0,0,0,1); }
+  ul.reasons { margin: 8px 0 0; padding-left: 18px; color: var(--text2); }
+  section { margin-bottom: 24px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-weight: 600; color: var(--text2); font-size: 12px; padding: 0 12px 8px 0; }
+  td { padding: 8px 12px 8px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .title { font-weight: 600; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .url { color: var(--text2); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .state-Asleep, .state-Discarded { color: var(--sleeping); }
+  .tag { display: inline-block; margin: 0 4px 2px 0; padding: 0 8px; border-radius: 8px; background: var(--line);
+    font-size: 11px; line-height: 16px; }
+  footer { color: var(--text2); font-size: 12px; }
+  #waiting { color: var(--text2); }
+  @media (max-width: 760px) { body { padding: 24px 16px; } .cards { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) { .bar > div { transition: none; } }
+</style>
+</head>
+<body>
+  <h1>Performance</h1>
+  <p class="sub">How much memory Drift uses, how tight memory is, and what each tab is doing. Updates with every memory reading.</p>
+  <p id="waiting">Waiting for the first memory reading…</p>
+  <div id="content" hidden>
+    <div class="cards">
+      <div class="card">
+        <h2>Memory pressure</h2>
+        <div><span id="pressure" class="pill"></span> <span class="muted" id="mode"></span></div>
+        <ul class="reasons" id="reasons"></ul>
+      </div>
+      <div class="card">
+        <h2>Drift's memory</h2>
+        <div class="big" id="group-ram"></div>
+        <div class="bar"><div id="budget-bar"></div></div>
+        <div class="muted" id="group-detail"></div>
+      </div>
+      <div class="card">
+        <h2>This computer</h2>
+        <div class="big" id="load"></div>
+        <div class="bar"><div id="load-bar"></div></div>
+        <div class="muted" id="system-detail"></div>
+      </div>
+    </div>
+    <section>
+      <h2>Processes</h2>
+      <table>
+        <thead><tr><th>Type</th><th class="num">Processes</th><th class="num">RAM</th><th class="num">Commit</th></tr></thead>
+        <tbody id="processes"></tbody>
+      </table>
+    </section>
+    <section>
+      <h2>Tabs</h2>
+      <table>
+        <thead><tr><th>Tab</th><th>State</th><th class="num">Idle</th><th>Protected</th><th>Policy allows</th></tr></thead>
+        <tbody id="tabs"></tbody>
+      </table>
+    </section>
+    <footer id="footer"></footer>
+  </div>
+<script>
+  // Drift posts a report (src/ui/performance_page.rs) with every memory reading.
+  const $ = (id) => document.getElementById(id);
+  const mb = (n) => n >= 1024 ? (n / 1024).toFixed(2) + ' GB' : n + ' MB';
+  const pct = (n) => Math.min(100, Math.max(0, n)) + '%';
+
+  function el(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  function idle(seconds) {
+    if (seconds === null) return '—';
+    if (seconds < 60) return seconds + ' s';
+    if (seconds < 3600) return Math.floor(seconds / 60) + ' min';
+    return Math.floor(seconds / 3600) + ' h ' + Math.floor((seconds % 3600) / 60) + ' min';
+  }
+
+  function render(r) {
+    $('waiting').hidden = true;
+    $('content').hidden = false;
+
+    const pressure = $('pressure');
+    pressure.textContent = r.pressure;
+    pressure.className = 'pill ' + r.pressure;
+    $('mode').textContent = r.mode + ' mode';
+    const reasons = $('reasons');
+    reasons.replaceChildren(...(r.reasons.length ? r.reasons : ['Memory is fine']).map((t) => el('li', t)));
+
+    $('group-ram').textContent = mb(r.group.ramMb);
+    $('budget-bar').style.width = pct(r.group.budgetPercent);
+    $('group-detail').textContent =
+      r.group.budgetPercent + '% of its ' + mb(r.group.budgetMb) + ' budget · commit ' +
+      mb(r.group.commitMb) + ' · ' + r.group.processes + ' processes';
+
+    $('load').textContent = r.system.loadPercent + '% in use';
+    $('load-bar').style.width = pct(r.system.loadPercent);
+    $('system-detail').textContent =
+      mb(r.system.availableMb) + ' free of ' + mb(r.system.totalMb) + ' · commit ' +
+      r.system.commitPercent + '% of limit' + (r.system.lowMemorySignal ? ' · Windows reports low memory' : '');
+
+    $('processes').replaceChildren(...r.processes.map((k) => {
+      const row = el('tr');
+      row.append(el('td', k.kind), el('td', String(k.count), 'num'), el('td', mb(k.ramMb), 'num'),
+        el('td', mb(k.commitMb), 'num'));
+      return row;
+    }));
+
+    $('tabs').replaceChildren(...r.tabs.map((t) => {
+      const row = el('tr');
+      const name = el('td');
+      name.append(el('div', t.title, 'title'), el('div', t.url, 'url'));
+      const tags = el('td');
+      tags.append(...t.protections.map((p) => el('span', p, 'tag')));
+      row.append(name, el('td', t.state, 'state-' + t.state.split(' ')[0]), el('td', idle(t.idleSeconds), 'num'),
+        tags, el('td', t.policy));
+      return row;
+    }));
+
+    $('footer').textContent =
+      'Memory is read every ' + (r.sampleIntervalMs / 1000) + ' s; the last reading took ' +
+      (r.sampleCostUs / 1000).toFixed(2) + ' ms. RAM is private working set, commit is private bytes, ' +
+      'summed over Drift and all its engine processes. Per-tab memory is not available: pages share processes.';
+  }
+
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.addEventListener('message', (e) => render(e.data));
+  }
+</script>
+</body>
+</html>

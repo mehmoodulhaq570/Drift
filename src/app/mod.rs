@@ -38,6 +38,7 @@ use crate::{
         group_memory::sample_interval,
         policy::TabAction,
         pressure::MemoryPressure,
+        pressure::Thresholds,
         resource_manager::ResourceManager,
         sampler::{MemorySnapshot, Sampler},
     },
@@ -49,11 +50,15 @@ use crate::{
     services::session_writer::SessionWriter,
     storage::session,
     storage::settings,
-    tabs::{lifecycle::Lifecycle, manager::INTERNAL_HOST},
+    tabs::{
+        lifecycle::Lifecycle,
+        manager::{INTERNAL_HOST, PERFORMANCE_URL},
+    },
     ui::{
         address_bar::AddressBar,
         chrome::{self, ChromeHit, ChromeInput, ChromeLayout},
         layout, new_tab_page,
+        performance_page::{self, PageLoad, ReportInput},
         renderer::{ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
         theme,
     },
@@ -146,6 +151,10 @@ pub struct App {
     sampler: Sampler,
     /// The engine processes last handed to the sampler (sorted).
     engine_processes: Vec<EngineProcess>,
+    /// The latest memory reading and the policy's decisions on it, for `drift://performance`.
+    last_reading: Option<(MemorySnapshot, Vec<(TabId, TabAction)>)>,
+    /// The performance page document that has its first report (see `feed_performance_page`).
+    performance_fed: Option<PageLoad>,
     chrome: ChromeRenderer,
     hover: Option<ChromeHit>,
     pressed: Option<ChromeHit>,
@@ -298,6 +307,8 @@ impl App {
             resources,
             sampler,
             engine_processes: Vec::new(),
+            last_reading: None,
+            performance_fed: None,
             chrome,
             hover: None,
             pressed: None,
@@ -327,6 +338,9 @@ impl App {
         if let Err(e) = new_tab_page::install(&self.paths.pages, &html) {
             warn!(error = %e, "couldn't write the new-tab page");
         }
+        if let Err(e) = performance_page::install(&self.paths.pages) {
+            warn!(error = %e, "couldn't write the performance page");
+        }
         debug!(
             ms = self.started.elapsed().as_millis(),
             "startup: new-tab page written"
@@ -355,6 +369,58 @@ impl App {
             }
         }
         self.save_session();
+        // A performance page that just became active or finished loading gets the latest
+        // reading right away instead of at the next one.
+        self.feed_performance_page(false);
+    }
+
+    /// Sends the latest reading to the performance page if it is the active tab. `fresh`: a new
+    /// reading; otherwise only a page document that hasn't had one yet is fed.
+    fn feed_performance_page(&mut self, fresh: bool) {
+        let Some(target) = performance_page::feed_target(self.browser.tabs().active()) else {
+            self.performance_fed = None;
+            return;
+        };
+        if !fresh && self.performance_fed == Some(target) {
+            return;
+        }
+        let Some(json) = self.performance_report() else {
+            return;
+        };
+        match self.browser.post_json(target.0, PERFORMANCE_URL, &json) {
+            Ok(true) => {
+                debug!(
+                    tab = target.0.0,
+                    bytes = json.len(),
+                    "performance page updated"
+                );
+                self.performance_fed = Some(target);
+            }
+            Ok(false) => {}
+            Err(e) => debug!(error = %e, "couldn't update the performance page"),
+        }
+    }
+
+    fn performance_report(&self) -> Option<String> {
+        let (snapshot, actions) = self.last_reading.as_ref()?;
+        let pressure = self.resources.pressure();
+        let input = ReportInput {
+            mode: self.resources.preferences().mode,
+            pressure,
+            // The resource manager's classifier runs on the default thresholds.
+            thresholds: Thresholds::default(),
+            system: &snapshot.system,
+            sample: snapshot.system.sample(snapshot.group.total.ram),
+            group: &snapshot.group,
+            sample_cost: snapshot.took,
+            interval: sample_interval(pressure),
+            tabs: self.browser.tabs().iter().collect(),
+            actions,
+            now: Instant::now(),
+        };
+        serde_json::to_string(&performance_page::report(&input))
+            .inspect_err(|e| warn!(error = %e, "couldn't build the performance report"))
+            .ok()
     }
 
     /// Hands a snapshot to the session writer when the tabs changed (URL, title, order, ...).
@@ -474,12 +540,13 @@ impl App {
             log_sample(self.resources.pressure(), &snapshot);
         }
         debug!(decisions = ?tick.actions, "resource policy");
-        if self.policy_paused {
-            return;
+        if !self.policy_paused {
+            // The lifecycle filters repeated decisions; actual state changes are logged there.
+            self.browser.apply_policy(&tick.actions);
         }
-        // The lifecycle filters repeated decisions; actual state changes are logged there.
-        self.browser.apply_policy(&tick.actions);
+        self.last_reading = Some((snapshot, tick.actions));
         self.apply_effects();
+        self.feed_performance_page(true);
     }
 
     /// DIPs per physical pixel.
