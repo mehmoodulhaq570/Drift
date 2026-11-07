@@ -4,7 +4,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use super::{Engine, EngineError, NewWindowRequest};
-use crate::models::{Rect, TabId};
+use crate::models::{EngineProcess, ProcessKind, Rect, TabId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -172,5 +172,17 @@ impl Engine for FakeEngine {
 
     fn close_all(&mut self) {
         self.record(Call::CloseAll);
+    }
+
+    /// A browser process once the engine is ready, nothing before.
+    fn processes(&self) -> Vec<EngineProcess> {
+        if self.0.borrow().ready {
+            vec![EngineProcess {
+                pid: 100,
+                kind: ProcessKind::Browser,
+            }]
+        } else {
+            Vec::new()
+        }
     }
 }

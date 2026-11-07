@@ -25,7 +25,9 @@ use windows::{
 
 use super::{Engine, EngineError, EngineEvent, EventSink, NewWindowRequest};
 use crate::{
-    models::{KeyChord, KeyDisposition, LoadOutcome, NavError, Rect, TabId},
+    models::{
+        EngineProcess, KeyChord, KeyDisposition, LoadOutcome, NavError, ProcessKind, Rect, TabId,
+    },
     platform,
 };
 
@@ -353,6 +355,59 @@ impl Engine for WebView2Engine {
                 tracing::debug!(error = %e, "closing controller failed (already gone?)");
             }
         }
+    }
+
+    fn processes(&self) -> Vec<EngineProcess> {
+        let Ok(env) = self.env() else {
+            return Vec::new();
+        };
+        match process_infos(&env) {
+            Ok(processes) => processes,
+            Err(e) => {
+                tracing::debug!(error = %e, "reading the engine's processes failed");
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// The environment's processes (`ICoreWebView2Environment8::GetProcessInfos`, runtime 1.0.1108+).
+fn process_infos(env: &ICoreWebView2Environment) -> Result<Vec<EngineProcess>> {
+    let env8: ICoreWebView2Environment8 = env.cast()?;
+    let mut count = 0u32;
+    // SAFETY: UI-thread calls on a live environment; out-pointers are valid locals.
+    let infos = unsafe {
+        let infos = env8.GetProcessInfos()?;
+        infos.Count(&mut count)?;
+        infos
+    };
+    let mut processes = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let (mut pid, mut kind) = (0i32, COREWEBVIEW2_PROCESS_KIND::default());
+        // SAFETY: index < Count; out-pointers are valid locals.
+        unsafe {
+            let info = infos.GetValueAtIndex(index)?;
+            info.ProcessId(&mut pid)?;
+            info.Kind(&mut kind)?;
+        }
+        let Ok(pid) = u32::try_from(pid) else {
+            continue;
+        };
+        processes.push(EngineProcess {
+            pid,
+            kind: process_kind(kind),
+        });
+    }
+    Ok(processes)
+}
+
+fn process_kind(kind: COREWEBVIEW2_PROCESS_KIND) -> ProcessKind {
+    match kind {
+        COREWEBVIEW2_PROCESS_KIND_BROWSER => ProcessKind::Browser,
+        COREWEBVIEW2_PROCESS_KIND_RENDERER => ProcessKind::Renderer,
+        COREWEBVIEW2_PROCESS_KIND_GPU => ProcessKind::Gpu,
+        COREWEBVIEW2_PROCESS_KIND_UTILITY => ProcessKind::Utility,
+        _ => ProcessKind::Other,
     }
 }
 

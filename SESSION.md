@@ -88,8 +88,11 @@ Tests: **140 unit tests** (30 dispatcher tests on the fake engine, every lifecyc
 
 Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteria: ARCHITECTURE.md §18.
 
-1. **Process-group memory** — read the WebView2 group's memory (`GetProcessInfos`) alongside system memory;
-   move sampling to its own monitor thread (ADR 0003), 1 s under elevated pressure.
+1. ✅ **Process-group memory** — done on branch `0.4`: monitor thread (`performance/sampler.rs`) reads system
+   memory plus `drift.exe` and every engine process (`GetProcessInfos`), 5 s / 1 s above Normal. Checked against
+   the benchmark scripts' counters: 97–99 MB vs. 102 MB measured from outside (the outside count also includes
+   WebView2's crash-reporter process, which `GetProcessInfos` doesn't list). One reading takes 0.2–0.6 ms (debug
+   build). Group memory is logged but not used by the policy yet — that's step 2.
 2. **Pressure** — RAM-scaled thresholds and a soft group budget (§9.2); Windows low-memory notification.
 3. **Policy tuning** — revisit ADR 0005 timings with measurements; a "never sleep these sites" list.
 4. **`drift://performance`** — per-tab state, group memory, current pressure level.

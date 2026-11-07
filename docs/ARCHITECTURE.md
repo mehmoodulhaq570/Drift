@@ -511,8 +511,11 @@ pub fn plan(prefs: &ResourcePreferences, timings: &ModeTimings, pressure: Memory
 ```
 
 `TabAction` = `KeepAlive | ReduceMemory | Suspend | Discard`. The policy only **proposes**; the app validates
-against the tab lifecycle and executes through the `Engine` trait. Sampling runs on a 5 s `WM_TIMER` on the UI
-thread (reading system memory takes microseconds, and WebView2 process metrics must be read there anyway).
+against the tab lifecycle and executes through the `Engine` trait. Sampling runs on the **monitor thread**
+(`performance/sampler.rs`): every 5 s at Normal pressure, every 1 s above it, it reads system memory and the private
+working set / private bytes of `drift.exe` and every engine process, then posts `WM_APP_MEMORY_SAMPLE`. The UI
+thread hands it the engine's process list (`Engine::processes`, from `GetProcessInfos`, which must be called on the
+UI thread) whenever that list changes, and runs the policy on each reading.
 
 ### 9.4 User controls — resource modes (ADR 0005)
 

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
-    models::{LoadOutcome, Rect, Session, SessionTab, TabId},
+    models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId},
     performance::policy::{TabAction, TabResourceInfo},
     tabs::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
@@ -185,6 +185,13 @@ impl Dispatcher {
     pub fn shutdown(&mut self) {
         info!(tabs = self.tabs.len(), "shutting down");
         self.engine.close_all();
+    }
+
+    /// The engine's processes, for measuring the process group's memory.
+    pub fn engine_processes(&self) -> Vec<EngineProcess> {
+        let mut processes = self.engine.processes();
+        processes.sort_unstable();
+        processes
     }
 
     /// Stage-4 input for the resource policy (ADR 0005).

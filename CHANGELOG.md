@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Drift now measures its whole process group: `drift.exe` plus every WebView2 process (browser, renderers, GPU,
+  utilities), using the same counters as the benchmark scripts (private working set and private bytes), with a
+  breakdown by process type in the debug log.
+- Memory sampling moved off the UI thread to its own monitor thread; it samples every 5 s, and every second
+  once memory pressure is above Normal.
 - First comparison with Chrome and Edge on the same machine and site set (3 rounds, normal memory pressure):
   [docs/benchmarks/compare-2026-11-06.md](docs/benchmarks/compare-2026-11-06.md). Drift's window is up about
   4× sooner (112 vs. 448 / 519 ms); after 3 minutes idle Drift uses 25 % less RAM than Chrome and 15 % less

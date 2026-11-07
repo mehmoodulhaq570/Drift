@@ -4,6 +4,7 @@ mod geometry;
 mod ids;
 mod keys;
 mod navigation;
+mod process;
 mod resource;
 mod session;
 
@@ -11,5 +12,6 @@ pub use geometry::{Color, Rect, RectF};
 pub use ids::TabId;
 pub use keys::{KeyChord, KeyDisposition};
 pub use navigation::{LoadOutcome, NavError};
+pub use process::{EngineProcess, ProcessKind};
 pub use resource::{ResourceMode, ResourcePreferences};
 pub use session::{Session, SessionTab};

@@ -626,6 +626,14 @@ pub fn post(hwnd: HWND, msg: u32) {
     let _ = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) };
 }
 
+/// A `Send` function that posts `msg` to the window, for background threads to wake the UI
+/// thread. Posting to a window that is gone fails harmlessly.
+pub fn poster(hwnd: HWND, msg: u32) -> impl Fn() + Send + 'static {
+    // HWND is a plain handle value; carry it across threads as an integer.
+    let raw = hwnd.0 as isize;
+    move || post(HWND(raw as *mut _), msg)
+}
+
 /// Starts (or restarts) a repeating `WM_TIMER` with the given id on the window's thread.
 pub fn start_timer(hwnd: HWND, id: usize, interval_ms: u32) {
     // SAFETY: hwnd is a window owned by this thread; the timer dies with the window.

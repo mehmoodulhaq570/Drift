@@ -7,7 +7,7 @@ pub mod webview2;
 
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
-use crate::models::{KeyChord, LoadOutcome, Rect, TabId};
+use crate::models::{EngineProcess, KeyChord, LoadOutcome, Rect, TabId};
 
 /// Operations Drift needs from a rendering engine. All calls happen on the UI thread;
 /// results of asynchronous work arrive later as [`EngineEvent`]s.
@@ -49,6 +49,9 @@ pub trait Engine {
     fn parent_window_moved(&mut self);
     /// Closes every view and releases the engine; safe to call more than once.
     fn close_all(&mut self);
+    /// The engine's processes (browser, renderers, GPU, utilities), not including Drift's own.
+    /// Empty while the engine is starting or after it is gone.
+    fn processes(&self) -> Vec<EngineProcess>;
 }
 
 #[derive(Debug, thiserror::Error)]

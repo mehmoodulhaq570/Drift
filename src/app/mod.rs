@@ -33,9 +33,13 @@ use crate::{
         webview2::{self, VirtualHost, WebView2Engine},
     },
     models::Session,
-    models::{KeyChord, Rect, TabId},
+    models::{EngineProcess, KeyChord, ProcessKind, Rect, TabId},
     performance::{
-        memory_monitor::MemoryMonitor, policy::TabAction, resource_manager::ResourceManager,
+        group_memory::sample_interval,
+        policy::TabAction,
+        pressure::MemoryPressure,
+        resource_manager::ResourceManager,
+        sampler::{MemorySnapshot, Sampler},
     },
     platform::{
         self,
@@ -108,6 +112,8 @@ pub enum AppError {
     Engine(#[from] EngineError),
     #[error("Drift couldn't create its window: {0}")]
     Platform(#[from] windows::core::Error),
+    #[error("Drift couldn't start its memory monitor: {0}")]
+    Monitor(#[from] std::io::Error),
 }
 
 /// Window operations that send messages synchronously or run a modal loop. The app queues them
@@ -136,7 +142,10 @@ pub struct App {
     /// The address field is showing and focused.
     editing: bool,
     resources: ResourceManager,
-    memory: MemoryMonitor,
+    /// The monitor thread: system and process-group memory readings.
+    sampler: Sampler,
+    /// The engine processes last handed to the sampler (sorted).
+    engine_processes: Vec<EngineProcess>,
     chrome: ChromeRenderer,
     hover: Option<ChromeHit>,
     pressed: Option<ChromeHit>,
@@ -268,6 +277,11 @@ impl App {
             started,
         );
         let session_writer = SessionWriter::start(paths.session.clone());
+        let resources = ResourceManager::new(prefs);
+        let sampler = Sampler::start(
+            sample_interval(resources.pressure()),
+            platform::window::poster(hwnd, message_loop::WM_APP_MEMORY_SAMPLE),
+        )?;
         let chrome = ChromeRenderer::new(hwnd)?;
         step("renderer");
         let address_bar =
@@ -281,8 +295,9 @@ impl App {
             browser,
             address_bar,
             editing: false,
-            resources: ResourceManager::new(prefs),
-            memory: MemoryMonitor::new(),
+            resources,
+            sampler,
+            engine_processes: Vec::new(),
             chrome,
             hover: None,
             pressed: None,
@@ -424,18 +439,23 @@ impl App {
 
     // ---- Window events -------------------------------------------------------------------
 
-    /// One resource-management tick: sample memory, update pressure, plan tab actions.
-    pub fn on_resource_tick(&mut self) {
-        let memory = match self.memory.read() {
-            Ok(memory) => memory,
-            Err(e) => {
-                warn!(error = %e, "memory sample failed");
-                return;
-            }
+    /// A new memory reading from the monitor thread: update pressure, plan tab actions.
+    pub fn on_memory_sample(&mut self) {
+        // Keep the sampler's process list current; renderers come and go with tabs and sites.
+        // A change shows up in the next reading.
+        let processes = self.browser.engine_processes();
+        if processes != self.engine_processes {
+            self.sampler.set_processes(processes.clone());
+            self.engine_processes = processes;
+        }
+        let Some(snapshot) = self.sampler.take() else {
+            return;
         };
+        let memory = snapshot.system;
         let tabs = self.browser.resource_info(Instant::now());
         let tick = self.resources.tick(&memory, &tabs);
         if let Some(pressure) = tick.pressure_changed {
+            self.sampler.set_interval(sample_interval(pressure));
             info!(
                 ?pressure,
                 mode = ?self.resources.preferences().mode,
@@ -443,15 +463,12 @@ impl App {
                 commit_percent = memory.commit_percent(),
                 available_mb = memory.available_physical >> 20,
                 low_memory_signal = memory.low_memory_signal,
+                group_ram_mb = snapshot.group.total.ram >> 20,
+                group_commit_mb = snapshot.group.total.commit >> 20,
                 "memory pressure changed"
             );
         } else {
-            debug!(
-                pressure = ?self.resources.pressure(),
-                load_percent = memory.load_percent,
-                commit_percent = memory.commit_percent(),
-                "memory sample"
-            );
+            log_sample(self.resources.pressure(), &snapshot);
         }
         debug!(decisions = ?tick.actions, "resource policy");
         if self.policy_paused {
@@ -1115,4 +1132,23 @@ impl App {
             None => false,
         }
     }
+}
+
+/// One reading at debug level: system pressure and where the group's memory is.
+fn log_sample(pressure: MemoryPressure, s: &MemorySnapshot) {
+    let mb = |kind| s.group.kind(kind).ram >> 20;
+    debug!(
+        ?pressure,
+        load_percent = s.system.load_percent,
+        commit_percent = s.system.commit_percent(),
+        group_ram_mb = s.group.total.ram >> 20,
+        group_commit_mb = s.group.total.commit >> 20,
+        processes = s.group.total.processes,
+        host_mb = mb(ProcessKind::Host),
+        browser_mb = mb(ProcessKind::Browser),
+        renderers_mb = mb(ProcessKind::Renderer),
+        gpu_mb = mb(ProcessKind::Gpu),
+        sample_us = s.took.as_micros() as u64,
+        "memory sample"
+    );
 }

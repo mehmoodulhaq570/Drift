@@ -27,6 +27,8 @@ pub const WM_APP_WINDOW_ACTIONS: u32 = WM_APP + 2;
 /// Posted when the address field or the main window gains or loses focus; handled once the
 /// app is free (focus changes arrive from inside `SetFocus`, mid-update).
 const WM_APP_FOCUS_CHANGED: u32 = WM_APP + 3;
+/// Posted by the monitor thread: "a new memory reading is ready".
+pub const WM_APP_MEMORY_SAMPLE: u32 = WM_APP + 4;
 /// Developer commands (see `App::on_dev_command`); ignored unless `DRIFT_DEV_COMMANDS=1`.
 const WM_APP_DEV: u32 = WM_APP + 10;
 
@@ -40,10 +42,6 @@ pub fn dev_commands() -> bool {
     DEV_COMMANDS.with(|on| *on)
 }
 
-/// Resource-management sampling tick. Reading system memory takes microseconds, so it runs on
-/// the UI thread, where WebView2 process metrics must be read anyway.
-const RESOURCE_TIMER_ID: usize = 1;
-const RESOURCE_TICK_MS: u32 = 5_000;
 /// Animation frames (spinner, progress bar); started and stopped by the app.
 pub const ANIMATION_TIMER_ID: usize = 2;
 
@@ -81,7 +79,6 @@ pub fn run(paths: DriftPaths, started: Instant, open_url: Option<String>) -> Res
     platform::window::invalidate(hwnd, None);
     with_app(App::on_shown);
     tracing::debug!(ms = started.elapsed().as_millis(), "startup: chrome ready");
-    platform::window::start_timer(hwnd, RESOURCE_TIMER_ID, RESOURCE_TICK_MS);
 
     let mut msg = MSG::default();
     // SAFETY: standard Win32 message loop on the thread that owns the window.
@@ -266,8 +263,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             with_app(|app| app.on_middle_up(x, y));
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == RESOURCE_TIMER_ID => {
-            with_app(App::on_resource_tick);
+        WM_APP_MEMORY_SAMPLE => {
+            with_app(App::on_memory_sample);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == ANIMATION_TIMER_ID => {
