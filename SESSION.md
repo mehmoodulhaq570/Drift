@@ -72,11 +72,10 @@ Added on branch `0.4` (not released yet):
   only 4.1 → 3.75 GB; never back to Normal (exit 65 %). GPU process 364–397 MB at 30 tabs, about half of Drift's
   RAM once the tabs sleep. Monitor: 0.8 ms per reading on average (max 18.8 ms), ≈ 0.08 % of a core at 1 s.
 - **Stress rerun** (2026-11-08, release build, `docs/benchmarks/stress-2026-11-08.md`): **acceptance criterion
-  met** with 10 tabs (Normal → Elevated → High → Normal 2 s after the helper let go, all checks green). 30 tabs
-  still end at 66 % (exit 65 %): 30 sleeping tabs keep ~1 GB on a machine idling at 60 %. Found and fixed a bug:
-  only one tab was ever discarded under High (the already-discarded tab took the per-tick budget every tick).
-  Fixed: 10 of 10 discarded in 9 s, Drift commit 2025 → 314 MB, GPU process 206 → 96 MB. Monitor in release:
-  0.55–0.93 ms per reading — no cheaper than debug (the time is in the Windows calls).
+  met with 10 and 30 tabs** (Normal → Elevated → High → Normal 2 s after the helper let go, all checks green).
+  Found and fixed a bug: only one tab was ever discarded under High (the already-discarded tab took the per-tick
+  budget every tick). Fixed, 30 tabs: 30 of 30 discarded in 29 s, Drift commit 4363 → 394 MB, GPU process
+  419 → 115 MB. Monitor in release: 0.55–0.93 ms per reading — no cheaper than debug (Windows calls).
 
 ## Code map (`src/`)
 
@@ -135,9 +134,9 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    page as JSON (`Engine::post_json`) on each reading, only while it's the active, loaded tab. Checked live at
    High pressure: 1 report per second, 119–124 MB group, 0.3–0.5 ms per reading.
 5. ✅ **Stress test** — `scripts/stress.ps1`. First run 2026-11-07 (debug, 30 tabs): Elevated and High, not
-   back to Normal. Rerun 2026-11-08 (release, `docs/benchmarks/stress-2026-11-08.md`): with 10 tabs the full
-   Normal → Elevated → High → Normal cycle passes; 30 tabs end 1 point above the Elevated exit (sleeping tabs
-   keep ~1 GB). Fixed the discard-budget bug it exposed (`has_view` in `TabResourceInfo`).
+   back to Normal. Rerun 2026-11-08 (release, `docs/benchmarks/stress-2026-11-08.md`): the full
+   Normal → Elevated → High → Normal cycle passes with 10 and with 30 tabs, after fixing the discard-budget bug
+   it exposed (`has_view` in `TabResourceInfo`).
 6. ⏸️ **Benchmarks — script ready, run postponed by the owner again (2026-11-08: too long).** Full §16 run vs.
    Chrome and Edge → `docs/benchmarks/0.4.md`; set the 1.0 targets in §16. `scripts/bench-full.ps1` now has
    everything (checked with a 5-min quick run):
