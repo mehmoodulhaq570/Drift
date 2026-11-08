@@ -2,7 +2,24 @@
 
 > Snapshot of where the project stands, for picking up work in a new session.
 > **Last updated:** 2026-11-08 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
-> · **Current milestone:** MVP 0.4 — steps 1, 2, 4, 5 done; benchmark script ready, run (step 6) postponed
+> · **Current milestone:** MVP 0.4 — steps 1, 2, 4, 5 done; two load bugs to fix, then the benchmark run (step 6)
+
+## Start here (next session)
+
+Agreed order with the owner (2026-11-08), smallest first, so the benchmark runs on a clean build:
+
+1. **2 of 30 page loads failed** in the 30-tab stress test (`error=Other`) — find out which sites and why
+   (`docs/benchmarks/stress-2026-11-08.md`); fix it or write the cause down.
+2. **github.com never reports finishing its load in a hidden tab** — the 30 s `LOADING_PROTECTION` cap limits the
+   damage, but a tab that never finishes can skew the benchmark's tab-load phase.
+3. **Run the benchmark** (step 6, about **75 min**): ask the owner first, release build, Chrome and Edge closed,
+   PC left alone → `docs/benchmarks/0.4.md`, 1.0 targets in §16, tick ARCHITECTURE.md §18 for 0.4, merge `0.4`
+   into `main`, tag `v0.4.0`.
+
+Done on 2026-11-08 (branch `0.4`): stress rerun passes with 10 and 30 tabs (discard-budget fix), app icon,
+"focus view failed" warnings fixed and checked by hand (Ctrl+Tab then arrow keys / Space scroll the page;
+taskbar shows the icon). Commit `23cacaa` has the wrong message (says benchmark script; holds the 30-tab
+docs) — the owner may amend it; nothing depends on it.
 
 ## Where we are
 
@@ -33,6 +50,10 @@ Added on branch `0.4` (not released yet):
 - Soft memory budget for the group (25 % of RAM): over it → Elevated pressure.
 - `never_sleep_sites` in `settings.toml`; a loading page protects its tab for 30 s only.
 - `drift://performance`: live memory, pressure and its reason, per-tab state and the policy's next action.
+- App icon (D-Wake logo) in `drift.exe`, the window and the taskbar: `assets/icons/drift.ico`, drawn by
+  `scripts/make-icon.ps1`, embedded by `build.rs` as a `.res` file (no `rc.exe`).
+- Page focus is only moved while Drift's window is in front and not minimized; activating the window focuses
+  the page (`platform::window::can_take_focus`).
 
 ## Decisions (`docs/adr/`)
 
