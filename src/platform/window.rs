@@ -432,6 +432,19 @@ pub fn focus(hwnd: HWND) {
     let _ = unsafe { SetFocus(Some(hwnd)) };
 }
 
+/// Whether keyboard focus can be inside `hwnd` right now: it is the foreground window (the one
+/// the user is typing into) and not minimized. Asked live: a window shown behind another app
+/// never gets `WM_ACTIVATE`, so tracked activation state can be stale.
+pub fn can_take_focus(hwnd: HWND) -> bool {
+    // SAFETY: plain queries on window handles; a foreground window of another process is fine.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        !foreground.is_invalid()
+            && GetAncestor(foreground, GA_ROOT) == hwnd
+            && !IsIconic(hwnd).as_bool()
+    }
+}
+
 pub fn has_focus(hwnd: HWND) -> bool {
     // SAFETY: GetFocus has no preconditions.
     unsafe { GetFocus() == hwnd }

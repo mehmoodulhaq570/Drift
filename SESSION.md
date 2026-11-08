@@ -105,8 +105,10 @@ group budget, never-sleep matching, the performance report); `cargo clippy --all
   (standard EDIT behaviour), no suggestions.
 - [ ] Settings for search engine, theme override and home page are not in `settings.toml` yet.
 - [ ] github.com never reported finishing its load in a hidden tab (cause unknown; the 30 s cap limits the damage).
-- [ ] 2 of 30 loads failed in the stress test (`error=Other`); "focus view failed" warnings when switching to a
-  tab whose view is still being created.
+- [ ] 2 of 30 loads failed in the stress test (`error=Other`).
+- [x] "focus view failed" warnings (2026-11-08): not about new views; WebView2's `MoveFocus` fails with
+  `E_INVALIDARG` whenever Drift's window is minimized or behind another app (100 % reproducible minimized).
+  `Effect::FocusPage` now checks `platform::window::can_take_focus` first; activation focuses the page.
 - [ ] Monitor cost is close to its < 0.1 % target under pressure with many tabs (release, 30 tabs: 0.93 ms per
   reading ≈ 0.09 % of a core at 1 s); idle cost at Normal comes with the step 6 run.
 - [ ] `drift://performance` shows tabs but not yet the never-sleep list itself or a way to edit it (MVP 0.5).

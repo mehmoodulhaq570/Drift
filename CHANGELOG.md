@@ -54,11 +54,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   the one discard per tick again and again. Tabs without a view now get no action. In the 30-tab stress test
   all 30 background tabs are now discarded in 29 s and pressure returns to Normal
   ([docs/benchmarks/stress-2026-11-08.md](docs/benchmarks/stress-2026-11-08.md)).
+- "focus view failed (0x80070057)" warnings on every tab switch while Drift was minimized or behind another
+  window (seen in scripted tests): WebView2 rejects `MoveFocus` when the window can't have keyboard focus.
+  Drift now focuses the page only while its window is in the foreground; on activation the page gets focus
+  as before.
 
 ### Known issues
 - With every tab asleep, the GPU process is about half of Drift's remaining RAM (365 of ~780 MB at 30 tabs).
-- 2 of 30 page loads failed in the stress test (`error=Other`), and switching tabs quickly logs "focus view
-  failed" warnings while a view is still being created; neither investigated yet.
+- 2 of 30 page loads failed in the stress test (`error=Other`); not investigated yet.
 - Drift's GPU process grows by about 10–15 MB per hidden tab (each tab is its own WebView2 controller);
   Edge's barely grows. A low memory target, suspending and shrinking hidden views to 0×0 did not release it;
   only closing the view does. Hosting views with a composition controller is deferred until a prototype shows

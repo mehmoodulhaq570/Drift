@@ -441,7 +441,12 @@ impl App {
                 }
             }
             Effect::FocusPage { force } => {
-                if force || !self.address_bar.has_focus() {
+                // Only the foreground window has keyboard focus to give: WebView2 rejects
+                // MoveFocus (E_INVALIDARG) while Drift is minimized or behind another app.
+                // When Drift is activated again, WM_SETFOCUS -> restore_focus focuses the page.
+                if !platform::window::can_take_focus(self.hwnd) {
+                    debug!("page focus deferred: window not in the foreground");
+                } else if force || !self.address_bar.has_focus() {
                     self.set_key_focus(None);
                     self.browser.focus_page();
                 }
