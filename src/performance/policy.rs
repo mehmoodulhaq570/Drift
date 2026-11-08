@@ -27,6 +27,9 @@ pub enum TabAction {
 #[derive(Clone, Debug)]
 pub struct TabResourceInfo {
     pub id: TabId,
+    /// The engine holds a view for the tab. A tab without one (not created yet, or discarded)
+    /// uses no page memory, so there is nothing to free.
+    pub has_view: bool,
     pub is_active: bool,
     pub is_pinned: bool,
     pub is_audible: bool,
@@ -102,6 +105,11 @@ pub fn decide(
     pressure: MemoryPressure,
     tab: &TabResourceInfo,
 ) -> TabAction {
+    // No view, nothing to free. Without this, a discarded tab (always the longest idle) would
+    // take the discard budget on every tick and no other tab would ever be discarded.
+    if !tab.has_view {
+        return TabAction::KeepAlive;
+    }
     // Hard protections: the user is looking at it, or interrupting it would break something.
     // A load protects the tab only for a while: some pages never report that they finished
     // loading while hidden (seen with github.com), and must not stay protected for ever.
@@ -186,6 +194,7 @@ mod tests {
     fn tab(id: u64, idle: Duration) -> TabResourceInfo {
         TabResourceInfo {
             id: TabId(id),
+            has_view: true,
             is_active: false,
             is_pinned: false,
             is_audible: false,
@@ -421,6 +430,24 @@ mod tests {
                 (TabId(2), TabAction::Discard),
                 (TabId(3), TabAction::Suspend),
                 (TabId(1), TabAction::Suspend),
+            ]
+        );
+    }
+
+    #[test]
+    fn tabs_without_a_view_do_not_use_the_discard_budget() {
+        // Seen in the 2026-11-08 stress test: the discarded tab, idle longest, was "discarded"
+        // again on every tick, so no other tab was discarded during two minutes of High pressure.
+        let prefs = ResourcePreferences::default();
+        let timings = ModeTimings::for_mode(ResourceMode::Balanced, false);
+        let mut discarded = tab(1, mins(60));
+        discarded.has_view = false;
+        let tabs = [discarded, tab(2, mins(30)), tab(3, mins(20))];
+        assert_eq!(
+            plan(&prefs, &timings, MemoryPressure::High, &tabs),
+            vec![
+                (TabId(2), TabAction::Discard),
+                (TabId(3), TabAction::Suspend)
             ]
         );
     }

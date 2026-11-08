@@ -211,6 +211,7 @@ impl Dispatcher {
             .iter()
             .map(|tab| TabResourceInfo {
                 id: tab.id,
+                has_view: tab.lifecycle.has_view(),
                 is_active: active == Some(tab.id),
                 is_pinned: tab.pinned,
                 is_audible: tab.audible,

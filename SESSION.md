@@ -1,8 +1,8 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-07 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
-> · **Current milestone:** MVP 0.4 — steps 1–4 done, stress test run (step 5), benchmarks (step 6) postponed
+> **Last updated:** 2026-11-08 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
+> · **Current milestone:** MVP 0.4 — steps 1, 2, 4, 5 done; benchmark script ready, run (step 6) postponed
 
 ## Where we are
 
@@ -71,6 +71,12 @@ Added on branch `0.4` (not released yet):
   machine 62 → 87 % (High); sleeping 29 tabs cut Drift from 3.5 GB to 0.8 GB RAM in 27 s (→ Elevated), commit
   only 4.1 → 3.75 GB; never back to Normal (exit 65 %). GPU process 364–397 MB at 30 tabs, about half of Drift's
   RAM once the tabs sleep. Monitor: 0.8 ms per reading on average (max 18.8 ms), ≈ 0.08 % of a core at 1 s.
+- **Stress rerun** (2026-11-08, release build, `docs/benchmarks/stress-2026-11-08.md`): **acceptance criterion
+  met** with 10 tabs (Normal → Elevated → High → Normal 2 s after the helper let go, all checks green). 30 tabs
+  still end at 66 % (exit 65 %): 30 sleeping tabs keep ~1 GB on a machine idling at 60 %. Found and fixed a bug:
+  only one tab was ever discarded under High (the already-discarded tab took the per-tick budget every tick).
+  Fixed: 10 of 10 discarded in 9 s, Drift commit 2025 → 314 MB, GPU process 206 → 96 MB. Monitor in release:
+  0.55–0.93 ms per reading — no cheaper than debug (the time is in the Windows calls).
 
 ## Code map (`src/`)
 
@@ -87,7 +93,7 @@ Added on branch `0.4` (not released yet):
 | `ui/` | Pure layout + hit testing (`chrome`, `tab_strip`, `toolbar`), `renderer.rs`, tokens, icons, address field, new-tab page, `performance_page.rs` (pure report builder; page in `assets/pages/performance.html`) |
 | `models/` | Plain data: ids, geometry, keys, navigation, resource prefs (incl. never-sleep matching), engine processes, session |
 
-Tests: **170 unit tests** (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
+Tests: **171 unit tests** (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
 group budget, never-sleep matching, the performance report); `cargo clippy --all-targets -D warnings` clean.
 
 ## Open items
@@ -99,11 +105,11 @@ group budget, never-sleep matching, the performance report); `cargo clippy --all
 - [ ] Tab strip: no scroll arrows when tabs overflow; address field: long selected URLs show their end
   (standard EDIT behaviour), no suggestions.
 - [ ] Settings for search engine, theme override and home page are not in `settings.toml` yet.
-- [ ] Stress test "back to Normal" not shown yet: rerun from well below 65 % memory load (or `-Copies 1`).
 - [ ] github.com never reported finishing its load in a hidden tab (cause unknown; the 30 s cap limits the damage).
 - [ ] 2 of 30 loads failed in the stress test (`error=Other`); "focus view failed" warnings when switching to a
   tab whose view is still being created.
-- [ ] Monitor cost in a release build not measured (debug: ≈ 0.08 % of a core at 1 s, target < 0.1 %).
+- [ ] Monitor cost is close to its < 0.1 % target under pressure with many tabs (release, 30 tabs: 0.93 ms per
+  reading ≈ 0.09 % of a core at 1 s); idle cost at Normal comes with the step 6 run.
 - [ ] `drift://performance` shows tabs but not yet the never-sleep list itself or a way to edit it (MVP 0.5).
 
 ## What to do next — MVP 0.4: Adaptive memory & performance
@@ -128,23 +134,22 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    the policy's next action; group memory by process type; pressure level and why; sample cost. Pushed to the
    page as JSON (`Engine::post_json`) on each reading, only while it's the active, loaded tab. Checked live at
    High pressure: 1 report per second, 119–124 MB group, 0.3–0.5 ms per reading.
-5. 🔄 **Stress test** — `scripts/stress.ps1`, first run 2026-11-07 (`docs/benchmarks/stress-2026-11-07.md`):
-   Normal → Elevated → High reached with 30 tabs, active tab never discarded, no crash, clean exit. Sleeping 29
-   tabs took Drift from 3.5 GB to 0.8 GB RAM in 27 s (High → Elevated). **Not back to Normal**: the machine
-   started at 62 % and the exit is 65 %; sleeping tabs keep commit (4.1 → 3.75 GB). Open: rerun from well below
-   65 % (or `-Copies 1`); GPU process ≈ half of Drift's RAM once tabs sleep.
-6. ⏸️ **Benchmarks — postponed by the owner (2026-11-07), do later.** Full §16 run vs. Chrome and Edge on the
-   same machine and site set → `docs/benchmarks/0.4.md`; set the 1.0 targets in §16. Monitor overhead < 0.1 % CPU.
-   First comparison done (2026-11-06); still to do:
-   - load Chrome's and Edge's tabs in the foreground too (8 s each through the remote-debugging port, 9333/9334),
-     then rerun the 3 rounds for a fair all-tabs-running phase;
-   - a 15-minute idle phase (Drift's tabs sleep after 10 min; Chrome's and Edge's memory savers);
-   - time to first page painted, a fairer startup comparison than "window responds";
-   - monitor cost in a release build (debug was ≈ 0.08 % of a core at 1 s).
+5. ✅ **Stress test** — `scripts/stress.ps1`. First run 2026-11-07 (debug, 30 tabs): Elevated and High, not
+   back to Normal. Rerun 2026-11-08 (release, `docs/benchmarks/stress-2026-11-08.md`): with 10 tabs the full
+   Normal → Elevated → High → Normal cycle passes; 30 tabs end 1 point above the Elevated exit (sleeping tabs
+   keep ~1 GB). Fixed the discard-budget bug it exposed (`has_view` in `TabResourceInfo`).
+6. ⏸️ **Benchmarks — script ready, run postponed by the owner again (2026-11-08: too long).** Full §16 run vs.
+   Chrome and Edge → `docs/benchmarks/0.4.md`; set the 1.0 targets in §16. `scripts/bench-full.ps1` now has
+   everything (checked with a 5-min quick run):
+   - every browser brings each tab to the front for 8 s (Chrome/Edge through DevTools ports 9333/9334);
+   - phase C: an 11-minute idle reading (Drift's tabs sleep after 10 min), in round 1 only (`-LongIdleRounds`);
+   - "first page painted" startup test: a local page reports its first contentful paint to the script;
+   - Drift's monitor cost and pressure levels, read from its debug log in the memory rounds.
 
-   Before running: ask the owner first — it takes about an hour, Chrome and Edge open and close during it, and
-   other browsers should be closed so memory starts low. Use a release build (`cargo build --release`). The
-   script changes above (foreground loading, idle phase, first paint) are not written yet.
+   The defaults take **about 75 min** (the first attempt with a 15-min phase C in all 3 rounds would have
+   taken 2 h 40 min and was stopped). Before running: ask the owner first; close other browsers; release build.
+   Quick-check numbers (2 s per tab, meaningless for memory): first paint warm 695 (Drift) / 727 (Chrome) /
+   923 ms (Edge); window up 113 / 418 / 514 ms.
 7. **GPU overhead per hidden tab** (deferred) — try `CoreWebView2CompositionController` only if a prototype shows
    it releases hidden views' GPU memory.
 
@@ -160,10 +165,10 @@ cargo test && cargo clippy --all-targets -- -D warnings   # confirm a green base
 cargo run                                                 # current browser (restores your session)
 pwsh scripts/bench.ps1 -Runs 5                            # startup + idle memory
 pwsh scripts/bench-tabs.ps1                               # memory per tab state
-pwsh scripts/bench-full.ps1                               # vs. Chrome and Edge (3 rounds, ~1 h)
+pwsh scripts/bench-full.ps1                               # vs. Chrome and Edge (3 rounds, ~75 min)
 pwsh scripts/diag-processes.ps1                           # memory by process type, Drift vs. Edge
 pwsh scripts/diag-gpu.ps1                                 # GPU process with 1 vs. 10 tabs
-pwsh scripts/stress.ps1                                   # 30 tabs under memory pressure (~10 min, needs < 65 % load)
+pwsh scripts/stress.ps1 -Exe target\release\drift.exe -Copies 1   # 10 tabs under memory pressure (~9 min, needs < 65 % load)
 ```
 
 In Drift, `drift://performance` shows live memory, pressure and per-tab policy decisions.

@@ -95,6 +95,7 @@ mod tests {
     fn idle_tab(id: u64, minutes: u64) -> TabResourceInfo {
         TabResourceInfo {
             id: TabId(id),
+            has_view: true,
             is_active: false,
             is_pinned: false,
             is_audible: false,
