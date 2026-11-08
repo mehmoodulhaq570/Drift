@@ -35,6 +35,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   after a controlled setup.
 - ADR 0007: how internal pages get live data (`Engine::post_json`, sent only to the active, loaded page).
 - Dependency `serde_json`, for exact escaping of tab titles and URLs sent to `drift://performance`.
+- App icon: the D-Wake logo in Explorer, the taskbar, Alt+Tab and Start, instead of the generic Windows icon.
+  `scripts/make-icon.ps1` draws `assets/icons/drift.ico` (8 sizes) from the spec in `docs/design/tokens.md`;
+  `build.rs` embeds it without `rc.exe` or a new dependency.
+- `scripts/bench-full.ps1`: first-page-painted startup test, Chrome and Edge tabs brought to the front like
+  Drift's, an 11-minute idle phase, and Drift's monitor cost; a default run takes about 75 minutes.
 
 ### Changed
 - A page that is loading protects its tab from the resource policy for 30 seconds only. Before, a page that
@@ -45,10 +50,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   reported that it had finished loading, so its tab stayed protected for over 100 seconds at High pressure.
 - `drift://performance` gave the wrong reason when pressure was held by hysteresis (memory load 83 % at High
   read "Elevated from 70 %"); it now says "stays High until below 80 %".
+- Under High pressure only one tab was ever discarded: the tab already discarded, always the longest idle, took
+  the one discard per tick again and again. Tabs without a view now get no action. In the 30-tab stress test
+  all 30 background tabs are now discarded in 29 s and pressure returns to Normal
+  ([docs/benchmarks/stress-2026-11-08.md](docs/benchmarks/stress-2026-11-08.md)).
 
 ### Known issues
-- After a stress test with 30 tabs, pressure did not return to Normal: the machine started at 62 % memory load,
-  the Normal exit threshold is 65 %, and 30 sleeping tabs still hold about 0.8 GB of RAM and 3.75 GB of commit.
 - With every tab asleep, the GPU process is about half of Drift's remaining RAM (365 of ~780 MB at 30 tabs).
 - 2 of 30 page loads failed in the stress test (`error=Other`), and switching tabs quickly logs "focus view
   failed" warnings while a view is still being created; neither investigated yet.

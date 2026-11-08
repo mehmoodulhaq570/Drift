@@ -19,7 +19,8 @@ All sizes are in DIPs (1 dip = 1/96 inch).
 - "D": path `M13 8.5 H16.5 A7.5 7.5 0 0 1 16.5 23.5 H13 Z`, white stroke 2.6 (2.8 at ≤ 32 px), round joins.
 - Wake: three lines `M6 12.5H9.5`, `M4.5 16H9.5`, `M6 19.5H9.5`, white at 60 % opacity, stroke 2, round caps.
 - 16 px variant: thicker "D" (stroke 3.6) and a single wake line — must stay legible.
-- App icon sizes: 16, 20, 24, 32, 40, 48, 64, 256 (`assets/icons/drift.ico`, MVP 0.2).
+- App icon sizes: 16, 20, 24, 32, 40, 48, 64, 256 (`assets/icons/drift.ico`, drawn by `scripts/make-icon.ps1`,
+  embedded in `drift.exe` by `build.rs`; colour `brand.accent`).
 
 ## 2. Color (semantic)
 

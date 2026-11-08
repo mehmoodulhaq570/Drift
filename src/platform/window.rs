@@ -4,7 +4,7 @@
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{
                 DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
@@ -45,6 +45,9 @@ pub fn create_main_window(class: PCWSTR, title: &str, wndproc: WNDPROC) -> Resul
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: wndproc,
             hInstance: instance,
+            // Taskbar and Alt+Tab use the big icon, the window menu and thumbnails the small one.
+            hIcon: app_icon(instance, SM_CXICON, SM_CYICON),
+            hIconSm: app_icon(instance, SM_CXSMICON, SM_CYSMICON),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             lpszClassName: class,
             ..Default::default()
@@ -69,6 +72,26 @@ pub fn create_main_window(class: PCWSTR, title: &str, wndproc: WNDPROC) -> Resul
             None,
         )
     }
+}
+
+/// Drift's icon (group icon resource 1, embedded by `build.rs`) at the size of a system metric.
+/// Falls back to no icon (Windows shows its default) rather than failing window creation.
+fn app_icon(instance: HINSTANCE, cx: SYSTEM_METRICS_INDEX, cy: SYSTEM_METRICS_INDEX) -> HICON {
+    // Resource ids are passed as a pointer-sized integer (MAKEINTRESOURCE).
+    let id = PCWSTR(std::ptr::without_provenance(1));
+    // SAFETY: `instance` is this module; `id` is a resource ordinal, never dereferenced as a string.
+    unsafe {
+        LoadImageW(
+            Some(instance),
+            id,
+            IMAGE_ICON,
+            GetSystemMetrics(cx),
+            GetSystemMetrics(cy),
+            LR_DEFAULTCOLOR,
+        )
+    }
+    .map(|h| HICON(h.0))
+    .unwrap_or_default()
 }
 
 /// Re-runs `WM_NCCALCSIZE` so the custom frame takes effect on an existing window.
