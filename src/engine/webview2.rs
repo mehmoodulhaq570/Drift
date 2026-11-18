@@ -682,8 +682,19 @@ fn attach(
                     let outcome = if ok.as_bool() {
                         LoadOutcome::Success
                     } else {
-                        tracing::debug!(?tab, status = status.0, "navigation failed in WebView2");
-                        outcome_for(status)
+                        // 0 = unknown: the runtime predates the interface or no response came.
+                        let mut http_status = 0i32;
+                        if let Ok(args2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>()
+                        {
+                            args2.HttpStatusCode(&mut http_status)?;
+                        }
+                        tracing::debug!(
+                            ?tab,
+                            status = status.0,
+                            http_status,
+                            "navigation failed in WebView2"
+                        );
+                        outcome_for(status, http_status)
                     };
                     s.push(EngineEvent::NavigationCompleted {
                         tab,
@@ -832,7 +843,16 @@ fn read_stream(stream: &windows::Win32::System::Com::IStream) -> Vec<u8> {
     }
 }
 
-fn outcome_for(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> LoadOutcome {
+/// How a navigation that WebView2 reported as unsuccessful ended for Drift.
+///
+/// WebView2 also reports "not successful" when the server answered with an HTTP error (a 404
+/// page, or the 403 of a bot check such as Cloudflare's "Just a moment..."). The server's own
+/// page is on screen then, so the tab has loaded: replacing it with Drift's error page would
+/// hide the page and break a challenge that is about to reload itself.
+fn outcome_for(status: COREWEBVIEW2_WEB_ERROR_STATUS, http_status: i32) -> LoadOutcome {
+    if http_status >= 400 {
+        return LoadOutcome::Success;
+    }
     let error = match status {
         COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED => return LoadOutcome::Cancelled,
         COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => NavError::Offline,
@@ -850,4 +870,39 @@ fn outcome_for(status: COREWEBVIEW2_WEB_ERROR_STATUS) -> LoadOutcome {
         _ => NavError::Other,
     };
     LoadOutcome::Failed(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_error_page_counts_as_loaded() {
+        // Stack Overflow's Cloudflare check: 403, WebView2 reports status unknown.
+        let unknown = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+        assert_eq!(outcome_for(unknown, 403), LoadOutcome::Success);
+        assert_eq!(outcome_for(unknown, 404), LoadOutcome::Success);
+        assert_eq!(outcome_for(unknown, 503), LoadOutcome::Success);
+    }
+
+    #[test]
+    fn failures_without_a_server_answer_stay_failures() {
+        let unknown = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+        assert_eq!(
+            outcome_for(unknown, 0),
+            LoadOutcome::Failed(NavError::Other)
+        );
+        assert_eq!(
+            outcome_for(COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED, 0),
+            LoadOutcome::Failed(NavError::NameNotResolved)
+        );
+        assert_eq!(
+            outcome_for(COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED, 0),
+            LoadOutcome::Failed(NavError::Certificate)
+        );
+        assert_eq!(
+            outcome_for(COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, 0),
+            LoadOutcome::Cancelled
+        );
+    }
 }

@@ -58,6 +58,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   window (seen in scripted tests): WebView2 rejects `MoveFocus` when the window can't have keyboard focus.
   Drift now focuses the page only while its window is in the foreground; on activation the page gets focus
   as before.
+- Pages a server answered with an HTTP error (a 404 page, a 403 bot check) were replaced by Drift's
+  "Something went wrong" page. WebView2 reports them as failed navigations; Drift now asks for the HTTP status
+  and keeps the server's page. This broke Stack Overflow's Cloudflare check ("Just a moment...") before it
+  could reload itself: the 2 of 30 failed loads in the stress test.
+
+### Added (diagnostics)
+- The log warns once per load when a page is still loading after the 30-second loading protection, and notes
+  how long it took if it finishes later, so a stuck load during a benchmark shows up in its log.
 
 ### Known issues
 - With every tab asleep, the GPU process is about half of Drift's remaining RAM (365 of ~780 MB at 30 tabs).

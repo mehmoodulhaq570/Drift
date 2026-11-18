@@ -1,20 +1,36 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-08 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
-> · **Current milestone:** MVP 0.4 — steps 1, 2, 4, 5 done; two load bugs to fix, then the benchmark run (step 6)
+> **Last updated:** 2026-11-18 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
+> · **Current milestone:** MVP 0.4 — steps 1, 2, 4, 5 done and both load bugs handled; next: the benchmark run (step 6)
 
 ## Start here (next session)
 
-Agreed order with the owner (2026-11-08), smallest first, so the benchmark runs on a clean build:
+**Run the benchmark** (step 6, about **75 min**) — agreed plan with the owner (2026-11-18):
 
-1. **2 of 30 page loads failed** in the 30-tab stress test (`error=Other`) — find out which sites and why
-   (`docs/benchmarks/stress-2026-11-08.md`); fix it or write the cause down.
-2. **github.com never reports finishing its load in a hidden tab** — the 30 s `LOADING_PROTECTION` cap limits the
-   damage, but a tab that never finishes can skew the benchmark's tab-load phase.
-3. **Run the benchmark** (step 6, about **75 min**): ask the owner first, release build, Chrome and Edge closed,
-   PC left alone → `docs/benchmarks/0.4.md`, 1.0 targets in §16, tick ARCHITECTURE.md §18 for 0.4, merge `0.4`
-   into `main`, tag `v0.4.0`.
+1. Release build (`cargo build --release`), then a ~5 min quick check with the owner present:
+   `pwsh scripts/bench-full.ps1 -SkipStartup -Rounds 1 -TabLoad 2 -Settle 5 -Idle 30 -LongIdle 50 -CpuWindow 10`.
+2. Laptop plugged in, Best performance power mode, sleep/screen-off off, Windows Update and OneDrive paused,
+   Chrome and Edge fully closed (tray too).
+3. Reboot, wait ~5 min, `pwsh scripts/bench-full.ps1`, leave the PC alone (overnight or while away). The first
+   Drift launch doubles as the true cold-start measurement. Fallback: 3 sittings of `-Rounds 1` (noisier, say so).
+4. Check Drift's log for "page still loading after its protection ran out" and flag those tabs' numbers.
+5. → `docs/benchmarks/0.4.md`, 1.0 targets in §16, tick ARCHITECTURE.md §18 for 0.4, merge `0.4` into `main`,
+   tag `v0.4.0`.
+
+Done on 2026-11-18 (branch `0.4`), both load bugs from the stress test:
+- **The 2 failed loads were Stack Overflow** (tabs 5, 15, 25 = the same site; failed in every stress run). Its
+  Cloudflare check answers 403; WebView2 reports any HTTP 4xx as a failed navigation (status Unknown), and Drift
+  replaced the page with its error page, which also killed the check. Fixed in `engine/webview2.rs`
+  (`HttpStatusCode` ≥ 400 → the server's page counts as loaded); checked live: `http_status=403`, the check
+  reloads itself, the real page loads.
+- **github.com stuck loading: not reproducible.** The case (2026-11-07) was the **homepage** `github.com/`, not the
+  benchmark's `github.com/microsoft/windows-rs`, on WebView2 156. On 157 (now), 9 homepage/windows-rs loads sent
+  to the background 1–3 s into the load all finished in 2–6 s; every windows-rs load in all stress logs finished.
+  The 30 s cap stays; Drift now logs a warning when a load outlasts it, so a repeat shows up in the benchmark log.
+
+Commit `23cacaa` has the wrong message (says benchmark script; holds the 30-tab docs) — the owner may amend it;
+nothing depends on it.
 
 Done on 2026-11-08 (branch `0.4`): stress rerun passes with 10 and 30 tabs (discard-budget fix), app icon,
 "focus view failed" warnings fixed and checked by hand (Ctrl+Tab then arrow keys / Space scroll the page;
@@ -113,7 +129,7 @@ Added on branch `0.4` (not released yet):
 | `ui/` | Pure layout + hit testing (`chrome`, `tab_strip`, `toolbar`), `renderer.rs`, tokens, icons, address field, new-tab page, `performance_page.rs` (pure report builder; page in `assets/pages/performance.html`) |
 | `models/` | Plain data: ids, geometry, keys, navigation, resource prefs (incl. never-sleep matching), engine processes, session |
 
-Tests: **171 unit tests** (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
+Tests: **174 unit tests** (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
 group budget, never-sleep matching, the performance report); `cargo clippy --all-targets -D warnings` clean.
 
 ## Open items
@@ -125,8 +141,10 @@ group budget, never-sleep matching, the performance report); `cargo clippy --all
 - [ ] Tab strip: no scroll arrows when tabs overflow; address field: long selected URLs show their end
   (standard EDIT behaviour), no suggestions.
 - [ ] Settings for search engine, theme override and home page are not in `settings.toml` yet.
-- [ ] github.com never reported finishing its load in a hidden tab (cause unknown; the 30 s cap limits the damage).
-- [ ] 2 of 30 loads failed in the stress test (`error=Other`).
+- [ ] github.com homepage never reported finishing its load in a hidden tab (seen once, WebView2 156; not
+  reproducible on 157 in 9 tries). The 30 s cap limits the damage; the log now warns when a load outlasts it.
+- [x] 2 of 30 loads failed in the stress test (2026-11-18): Stack Overflow's Cloudflare 403 was replaced by Drift's
+  error page. HTTP error pages now count as loaded.
 - [x] "focus view failed" warnings (2026-11-08): not about new views; WebView2's `MoveFocus` fails with
   `E_INVALIDARG` whenever Drift's window is minimized or behind another app (100 % reproducible minimized).
   `Effect::FocusPage` now checks `platform::window::can_take_focus` first; activation focuses the page.

@@ -74,6 +74,8 @@ pub struct BrowserTab {
     pub load_started: Option<Instant>,
     /// When the last load finished; the progress bar fades out after it.
     pub load_finished: Option<Instant>,
+    /// The current load has outlasted the policy's loading protection and was logged as such.
+    pub load_overdue: bool,
     /// Set while a Drift error page is shown instead of `url`.
     pub showing_error: bool,
     /// The next navigation is our own error page, not a user navigation.
@@ -100,6 +102,7 @@ impl BrowserTab {
             can_go_forward: false,
             load_started: None,
             load_finished: None,
+            load_overdue: false,
             showing_error: false,
             expect_error_page: false,
             last_active: None,

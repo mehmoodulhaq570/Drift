@@ -523,7 +523,9 @@ impl App {
             return;
         };
         let memory = snapshot.system;
-        let tabs = self.browser.resource_info(Instant::now());
+        let now = Instant::now();
+        self.browser.note_overdue_loads(now);
+        let tabs = self.browser.resource_info(now);
         let tick = self
             .resources
             .tick(&memory, snapshot.group.total.ram, &tabs);

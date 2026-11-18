@@ -15,7 +15,7 @@ use super::{
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
     models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId, url_host},
-    performance::policy::{TabAction, TabResourceInfo},
+    performance::policy::{LOADING_PROTECTION, TabAction, TabResourceInfo},
     tabs::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
         manager::{NEW_TAB_URL, TabManager},
@@ -309,6 +309,29 @@ impl Dispatcher {
             EngineAction::Resume => self.warn_on_err(id, "resume", |e, tab| e.resume(tab)),
             EngineAction::CloseView => self.engine.destroy_view(id),
         }
+    }
+
+    /// Logs, once per load, each page still loading after the policy's loading protection ran
+    /// out: from then on the tab can sleep while the page still reports loading. Returns how
+    /// many loads were newly logged.
+    pub fn note_overdue_loads(&mut self, now: Instant) -> usize {
+        let mut noted = 0;
+        for tab in self.tabs.iter_mut() {
+            let running = tab
+                .load_started
+                .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+            if tab.loading && !tab.load_overdue && running >= LOADING_PROTECTION {
+                tab.load_overdue = true;
+                noted += 1;
+                warn!(
+                    tab = ?tab.id,
+                    seconds = running.as_secs(),
+                    url = %tab.url,
+                    "page still loading after its protection ran out"
+                );
+            }
+        }
+        noted
     }
 
     /// Executes the resource policy's decisions (ADR 0004/0005). The policy only proposes;
@@ -635,6 +658,7 @@ impl Dispatcher {
                 t.loading = true;
                 t.load_started = Some(Instant::now());
                 t.load_finished = None;
+                t.load_overdue = false;
                 t.url = url;
                 self.on_tab_changed(tab);
             }
@@ -655,6 +679,13 @@ impl Dispatcher {
                 t.navigation = None;
                 t.loading = false;
                 t.load_finished = Some(Instant::now());
+                if std::mem::take(&mut t.load_overdue) {
+                    let seconds = t
+                        .load_started
+                        .map(|s| s.elapsed().as_secs_f32())
+                        .unwrap_or_default();
+                    info!(?tab, seconds, ?outcome, url = %t.url, "overdue load finished");
+                }
                 let showing_error = t.showing_error;
                 self.on_tab_changed(tab);
                 match outcome {
@@ -1091,6 +1122,39 @@ mod tests {
             outcome: LoadOutcome::Success,
         });
         assert!(d.tabs().get(TabId(1)).is_some_and(|t| !t.loading));
+    }
+
+    #[test]
+    fn an_overdue_load_is_noted_once_per_load() {
+        let (mut d, _engine) = running();
+        let start = |d: &mut Dispatcher, navigation| {
+            d.handle(EngineEvent::NavigationStarting {
+                tab: TabId(1),
+                navigation,
+                url: "https://stuck.test/".into(),
+            });
+        };
+        start(&mut d, 1);
+        let now = Instant::now();
+        assert_eq!(d.note_overdue_loads(now), 0, "within the protection");
+        let later = now + LOADING_PROTECTION + Duration::from_secs(1);
+        assert_eq!(d.note_overdue_loads(later), 1);
+        assert_eq!(d.note_overdue_loads(later), 0, "only once");
+
+        d.handle(EngineEvent::NavigationCompleted {
+            tab: TabId(1),
+            navigation: 1,
+            outcome: LoadOutcome::Success,
+        });
+        assert_eq!(
+            d.note_overdue_loads(later),
+            0,
+            "finished loads are not noted"
+        );
+
+        start(&mut d, 2);
+        let later = Instant::now() + LOADING_PROTECTION;
+        assert_eq!(d.note_overdue_loads(later), 1, "a new load is noted again");
     }
 
     #[test]
