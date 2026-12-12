@@ -2,7 +2,7 @@
 
 > Snapshot of where the project stands, for picking up work in a new session.
 > **Last updated:** 2026-12-12 · **Version:** 0.4.0 (released: merged into `main`, tag `v0.4.0`)
-> · **Current milestone:** MVP 0.5 — Services (step 1 of 9 done on branch `0.5`)
+> · **Current milestone:** MVP 0.5 — Services (steps 1–2 of 9 done on branch `0.5`)
 
 ## Start here (next session)
 
@@ -12,8 +12,16 @@
    connection, write-only jobs), `services/history.rs`. The dispatcher decides what is a visit: typed/link;
    reloads, restored/discarded tabs, `drift.internal`, error pages and non-http(s)/file URLs are skipped;
    `pushState` changes count unless only the fragment changed; titles update ≤ 5 times per visit.
-2. **History page** `drift://history` (search, delete). Needs the reply path (`WM_APP_SERVICE_REPLY`) and
-   probably favicon storage. Retention decided (2026-12-12): keep 90 days, like Chrome.
+2. ✅ **History page** (2026-12-12, ADR 0009) — `drift://history`, Ctrl+H, ⋯ menu; switches to an open History
+   tab. Grouped by local day in the page, each URL once per day; search (title + URL, `LIKE` with escaping);
+   checkboxes replace the icon on hover/focus/while selecting, Shift+click range, ✕ / Delete key, Esc;
+   100 rows per request, more on scroll (cursor = time + visit id). Rows are real links; `file://` rows use
+   an `open` request. Worker replies: queue + `WM_APP_SERVICE_REPLY` → `post_json`. Site icons per host
+   (`favicons`, ≤ 16 KB). 90-day retention at open and every 24 h. Page → host messages: engine passes only
+   top-level docs on its virtual hosts; dispatcher only `history.html` in that tab; page won't run in a frame.
+   Search on 10 000 visits (release, in-memory): p95 0.4 ms (all), 0.7 ms (match), 10.6 ms (no match).
+   Live check: 6 real sites → page shows them with icons; time column widened after the check (12-hour
+   times wrapped).
 3. **Address bar suggestions** (history, later bookmarks; < 50 ms p95 at 10 000 entries, off the UI thread).
 4. Bookmarks · 5. Downloads · 6. Permissions + site info · 7. Privacy + InPrivate (no history jobs:
    `Dispatcher::page_loaded`) · 8. `drift://settings` · 9. Find in page, zoom, print.
@@ -79,6 +87,8 @@ Added on branch `0.4` (not released yet):
   `Engine::post_json`, checked against the view's URL, only to the active, loaded page.
 - **0008** Service worker + SQLite: one thread owns `drift.db`; migrations by `user_version`; only a damaged
   file is set aside; what history records.
+- **0009** Page → host messages: engine passes on only its own pages' top-level messages; dispatcher only the
+  exact page in that tab; closed request set (`browser/history_page.rs`).
 
 ## Measurements (`docs/benchmarks/`)
 
@@ -124,7 +134,7 @@ Added on branch `0.4` (not released yet):
 | `app/` | Window wiring, message loop, applies dispatcher `Effect`s, menus, queued window actions, dev commands |
 | `browser/` | `dispatcher.rs` (commands + engine events → tab state, engine calls, effects), navigation, shortcuts, error pages |
 | `tabs/` | `manager.rs` (records, order, pinned group, closed stack), `lifecycle.rs` (pure state machine) |
-| `services/` | `session_writer.rs` (background thread, coalesced atomic writes), `worker.rs` (`drift-services` thread, owns `drift.db`), `history.rs` (what is recorded, visit SQL) |
+| `services/` | `session_writer.rs` (background thread, coalesced atomic writes), `worker.rs` (`drift-services` thread, owns `drift.db`, reply queue), `history.rs` (what is recorded, visit/query/delete/expiry SQL) |
 | `engine/` | `Engine` trait, `webview2.rs` (the only WebView2 code), `fake.rs` (test engine) |
 | `performance/` | `memory_monitor.rs` (system memory), `sampler.rs` (monitor thread), `group_memory.rs` (pure: sums, budget interval, process reconcile), `pressure.rs`, `policy.rs` (pure), `resource_manager.rs` |
 | `storage/` | `settings.toml`, `session.toml`, `db.rs` (`drift.db`: open, migrations in `migrations/`) |
@@ -132,7 +142,8 @@ Added on branch `0.4` (not released yet):
 | `ui/` | Pure layout + hit testing (`chrome`, `tab_strip`, `toolbar`), `renderer.rs`, tokens, icons, address field, new-tab page, `performance_page.rs` (pure report builder; page in `assets/pages/performance.html`) |
 | `models/` | Plain data: ids, geometry, keys, navigation, resource prefs (incl. never-sleep matching), engine processes, session |
 
-Tests: **190 unit tests** (incl. migrations, damaged/newer database, visit rules) (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
+Tests: **205 unit tests** + 1 ignored timing test (incl. migrations, damaged/newer database, visit rules,
+history queries/delete/expiry, page request parsing and source checks) (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
 group budget, never-sleep matching, the performance report); `cargo clippy --all-targets -D warnings` clean.
 
 ## Open items

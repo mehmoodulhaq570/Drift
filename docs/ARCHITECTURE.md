@@ -622,7 +622,9 @@ All services run on the service worker thread (§5) and expose a typed request/r
 
 ### 12.2 SQLite schema (initial)
 
-Each feature adds its tables in its own migration; history (`urls`, `visits`) is `0001_history.sql`.
+Each feature adds its tables in its own migration; history (`urls`, `visits`) is `0001_history.sql`, site icons for
+the history page (`favicons`: host, PNG ≤ 16 KB, last seen) are `0002_favicons.sql`. History and icons are kept
+90 days.
 The tables for bookmarks, downloads and permissions below are the plan until their migrations land.
 
 ```sql
@@ -708,10 +710,12 @@ on exit. Contains the active index and per-tab `{ url, title, pinned, muted }`; 
 
 - WebView2 sandbox and site isolation stay on; no flags weakening them.
 - Host → page messaging (`Engine::post_json`, ADR 0007) only to internal pages, and only after the engine checked the view's
-  current URL is that page. Page → host messaging (`WebMessageReceived`), when added, only for internal pages, with origin
-  checks on every message.
+  current URL is that page. Page → host messaging (`WebMessageReceived`, ADR 0009) only from the top-level document of
+  an internal page: the engine checks the host, the dispatcher checks the exact page in that tab, and each page has a
+  closed set of requests with bounded sizes.
 - No host objects injected into arbitrary websites.
-- Omnibox rejects `javascript:` URLs; internal pages are not navigable from web content.
+- Omnibox rejects `javascript:` URLs. Web content can navigate to an internal page (it can't read it); internal pages
+  that accept input refuse to run inside a frame.
 - Default tracking prevention: **Balanced** (WebView2 `PreferredTrackingPreventionLevel`).
 - No telemetry by default. Any future telemetry is opt-in and documented.
 - Release builds are code-signed (1.0).

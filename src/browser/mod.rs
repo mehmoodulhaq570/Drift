@@ -6,5 +6,6 @@
 pub mod commands;
 pub mod dispatcher;
 pub mod error_page;
+pub mod history_page;
 pub mod navigation;
 pub mod shortcuts;

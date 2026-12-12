@@ -149,6 +149,14 @@ pub enum EngineEvent {
     },
     /// The whole engine process group died; every view is gone.
     BrowserProcessExited,
+    /// A message from the top-level document of one of Drift's internal pages
+    /// (`window.chrome.webview.postMessage`). Messages from other documents and from frames are
+    /// never passed on (ADR 0009). `source` is the document's URL, `json` the message.
+    PageMessage {
+        tab: TabId,
+        source: String,
+        json: String,
+    },
     KeyPressed {
         tab: TabId,
         chord: KeyChord,

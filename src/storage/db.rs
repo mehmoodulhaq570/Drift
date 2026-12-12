@@ -14,7 +14,10 @@ use thiserror::Error;
 use tracing::warn;
 
 /// Every schema change, in order. Never edit one that has shipped; add a new file instead.
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_history.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/0001_history.sql"),
+    include_str!("migrations/0002_favicons.sql"),
+];
 
 /// Another Drift (or a writer still finishing) may hold the file for a moment.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);

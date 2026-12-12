@@ -42,5 +42,7 @@ pub enum Command {
     ToggleFullscreen,
     /// Opens the app menu (⋯).
     OpenMenu,
+    /// Shows `drift://history`: switches to a tab already showing it, else opens one (Ctrl+H).
+    OpenHistory,
     Quit,
 }

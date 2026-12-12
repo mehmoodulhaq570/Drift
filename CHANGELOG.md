@@ -7,9 +7,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- `drift://history` (Ctrl+H, or History in the ⋯ menu): your visits grouped by day, each page once per day,
+  with site icons. Search titles and addresses; delete single entries (✕ or the Delete key) or several at
+  once with the checkboxes (Shift+click selects a range). Opens in an existing History tab if there is one.
+- History older than 90 days is removed automatically.
+- Internal pages can send requests to Drift; only the history page, in its own tab and not inside a frame,
+  is listened to ([ADR 0009](docs/adr/0009-page-to-host-messages.md)).
 - Drift records the pages you visit in `%LOCALAPPDATA%\Drift\drift.db` (SQLite). Reloads, restored tabs,
   Drift's own pages and error pages are not recorded, and user names and passwords are removed from
-  addresses. There is no history page yet.
+  addresses.
 - The database is written on its own thread, never on the UI thread
   ([ADR 0008](docs/adr/0008-service-worker-and-sqlite.md)). A damaged database is set aside and replaced
   by a new one; the browser keeps working if it can't be opened.

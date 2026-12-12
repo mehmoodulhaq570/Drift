@@ -29,6 +29,8 @@ pub const WM_APP_WINDOW_ACTIONS: u32 = WM_APP + 2;
 const WM_APP_FOCUS_CHANGED: u32 = WM_APP + 3;
 /// Posted by the monitor thread: "a new memory reading is ready".
 pub const WM_APP_MEMORY_SAMPLE: u32 = WM_APP + 4;
+/// The service worker queued replies (history page results).
+pub const WM_APP_SERVICE_REPLY: u32 = WM_APP + 5;
 /// Developer commands (see `App::on_dev_command`); ignored unless `DRIFT_DEV_COMMANDS=1`.
 const WM_APP_DEV: u32 = WM_APP + 10;
 
@@ -261,6 +263,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MBUTTONUP => {
             let (x, y) = point();
             with_app(|app| app.on_middle_up(x, y));
+            LRESULT(0)
+        }
+        WM_APP_SERVICE_REPLY => {
+            let busy = APP.with(|cell| match cell.try_borrow_mut() {
+                Ok(mut app) => {
+                    if let Some(app) = app.as_mut() {
+                        app.drain_service_replies();
+                    }
+                    false
+                }
+                Err(_) => true,
+            });
+            if busy {
+                // Re-entered while the app is mid-update: try again from the message loop.
+                platform::window::post(hwnd, WM_APP_SERVICE_REPLY);
+            }
             LRESULT(0)
         }
         WM_APP_MEMORY_SAMPLE => {

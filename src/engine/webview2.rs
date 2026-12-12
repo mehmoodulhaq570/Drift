@@ -16,7 +16,7 @@ use webview2_com::{
     Microsoft::Web::WebView2::Win32::*, MoveFocusRequestedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    TrySuspendCompletedHandler,
+    TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
 };
 use windows::{
     Win32::Foundation::{E_POINTER, HWND, RECT},
@@ -27,6 +27,7 @@ use super::{Engine, EngineError, EngineEvent, EventSink, NewWindowRequest};
 use crate::{
     models::{
         EngineProcess, KeyChord, KeyDisposition, LoadOutcome, NavError, ProcessKind, Rect, TabId,
+        url_host,
     },
     platform,
 };
@@ -725,6 +726,28 @@ fn attach(
                 if let Some(wv) = sender {
                     let title = take_string(|p| wv.DocumentTitle(p))?;
                     s.push(EngineEvent::TitleChanged { tab, title });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // Page → host messages: only from Drift's own pages (served from its virtual hosts).
+        // This handler sees only top-level documents; frames would need their own handler.
+        let (s, hosts) = (sink.clone(), ctx.hosts.clone());
+        webview.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let source = take_string(|p| args.Source(p))?;
+                    let host = url_host(&source);
+                    let internal = source.starts_with("https://")
+                        && hosts.iter().any(|h| h.host.eq_ignore_ascii_case(&host));
+                    if internal {
+                        let json = take_string(|p| args.WebMessageAsJson(p))?;
+                        s.push(EngineEvent::PageMessage { tab, source, json });
+                    } else {
+                        tracing::debug!(tab = ?tab, "ignored a message from a web page");
+                    }
                 }
                 Ok(())
             })),

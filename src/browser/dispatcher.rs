@@ -9,6 +9,7 @@ use tracing::{debug, error, info, warn};
 use super::{
     commands::Command,
     error_page::{self, ErrorPage},
+    history_page::{self, PageRequest},
     navigation::{self, SearchEngine},
     shortcuts,
 };
@@ -16,16 +17,21 @@ use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
     models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId, VisitSource, url_host},
     performance::policy::{LOADING_PROTECTION, TabAction, TabResourceInfo},
-    services::history::{self, HistoryWrite},
+    services::{
+        history::{self, HistoryWrite},
+        worker::{Job, ReplyTo},
+    },
     tabs::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
-        manager::{INTERNAL_HOST, NEW_TAB_URL, TabManager},
+        manager::{HISTORY_URL, INTERNAL_HOST, NEW_TAB_URL, TabManager},
     },
 };
 
 /// Title changes written to history per visit: enough for "Loading…" → the real title, without
 /// a write every second from pages that animate their title.
 const TITLE_UPDATES_PER_VISIT: u8 = 5;
+/// Bigger site icons (large touch icons) aren't stored; the history page draws a letter tile.
+const MAX_STORED_ICON: usize = 16 * 1024;
 
 /// What the window has to do after a command or event. Applied in order by the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,8 +60,8 @@ pub enum Effect {
     },
     /// Unrecoverable: tell the user and close.
     Fatal(String),
-    /// Record a visit or a page title (sent to the service worker).
-    History(HistoryWrite),
+    /// Work for the service worker: history writes, and queries from the history page.
+    Service(Job),
 }
 
 /// Starts a fresh engine after the old one's browser process died.
@@ -430,6 +436,17 @@ impl Dispatcher {
             }
             Command::FocusAddressBar => self.effects.push(Effect::EditAddress),
             Command::NewTab => self.open_tab(NEW_TAB_URL.to_owned()),
+            Command::OpenHistory => {
+                let open = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.url == HISTORY_URL)
+                    .map(|t| t.id);
+                match open {
+                    Some(id) => self.activate_tab(id),
+                    None => self.open_tab(HISTORY_URL.to_owned()),
+                }
+            }
             Command::CloseTab(id) => self.close_tab(id),
             Command::CloseActiveTab => {
                 if let Some(id) = active {
@@ -798,9 +815,27 @@ impl Dispatcher {
             }
             EngineEvent::FaviconChanged { tab, png } => {
                 if let Some(t) = self.tabs.get_mut(tab) {
+                    let site = history_url(&t.url)
+                        .filter(|_| !t.showing_error)
+                        .map(|url| url_host(&url))
+                        .filter(|host| !host.is_empty());
+                    if let Some(host) = site
+                        && !png.is_empty()
+                        && png.len() <= MAX_STORED_ICON
+                        && t.favicon.as_deref() != Some(png.as_slice())
+                    {
+                        self.effects
+                            .push(Effect::Service(Job::History(HistoryWrite::Icon {
+                                host,
+                                png: png.clone(),
+                            })));
+                    }
                     t.favicon = (!png.is_empty()).then(|| png.into());
                     self.effects.push(Effect::Repaint);
                 }
+            }
+            EngineEvent::PageMessage { tab, source, json } => {
+                self.on_page_message(tab, &source, &json);
             }
             EngineEvent::AudioChanged { tab, playing } => {
                 if let Some(t) = self.tabs.get_mut(tab) {
@@ -874,11 +909,12 @@ impl Dispatcher {
             return;
         };
         if tab.visit != VisitSource::Reload {
-            self.effects.push(Effect::History(HistoryWrite::Visit {
-                url,
-                title: tab.title.clone(),
-                typed: tab.visit == VisitSource::Typed,
-            }));
+            self.effects
+                .push(Effect::Service(Job::History(HistoryWrite::Visit {
+                    url,
+                    title: tab.title.clone(),
+                    typed: tab.visit == VisitSource::Typed,
+                })));
         }
     }
 
@@ -921,7 +957,54 @@ impl Dispatcher {
         tab.title_updates_left -= 1;
         let title = title.to_owned();
         self.effects
-            .push(Effect::History(HistoryWrite::Title { url, title }));
+            .push(Effect::Service(Job::History(HistoryWrite::Title {
+                url,
+                title,
+            })));
+    }
+
+    /// A message from an internal page (the engine passes on only those). Only the history
+    /// page, still showing in that tab, may ask anything (ADR 0009).
+    fn on_page_message(&mut self, tab: TabId, source: &str, json: &str) {
+        let is_history = |url: &str| history::without_fragment(url) == HISTORY_URL;
+        if !is_history(source) || !self.tabs.get(tab).is_some_and(|t| is_history(&t.url)) {
+            debug!(?tab, "ignored a message from an internal page");
+            return;
+        }
+        let Some(request) = history_page::parse(json) else {
+            warn!(?tab, "ignored an unknown request from the history page");
+            return;
+        };
+        match request {
+            PageRequest::Query { id, query } => {
+                let to = ReplyTo { tab, request: id };
+                self.effects
+                    .push(Effect::Service(Job::HistoryQuery { to, query }));
+            }
+            PageRequest::Delete { id, visits } => {
+                let to = ReplyTo { tab, request: id };
+                self.effects
+                    .push(Effect::Service(Job::HistoryDelete { to, visits }));
+            }
+            PageRequest::Open { url, new_tab } => {
+                // Only what history could contain; never a script or another internal page.
+                let Some(url) = history_url(&url) else {
+                    warn!(
+                        ?tab,
+                        "the history page asked to open an address it can't contain"
+                    );
+                    return;
+                };
+                if new_tab {
+                    let id = self.tabs.open_after(tab, url);
+                    self.set_next_visit(id, VisitSource::Link);
+                    self.effects.push(Effect::Repaint);
+                } else {
+                    self.set_next_visit(tab, VisitSource::Link);
+                    self.load(tab, url);
+                }
+            }
+        }
     }
 
     fn on_view_failed(&mut self, id: TabId, message: &str) {
@@ -1034,6 +1117,7 @@ mod tests {
     use crate::{
         engine::fake::{Call, FakeEngine},
         models::NavError,
+        tabs::manager::PERFORMANCE_URL,
     };
 
     const BOUNDS: Rect = Rect {
@@ -1722,7 +1806,7 @@ mod tests {
         d.take_effects()
             .into_iter()
             .filter_map(|e| match e {
-                Effect::History(write) => Some(write),
+                Effect::Service(Job::History(write)) => Some(write),
                 _ => None,
             })
             .collect()
@@ -1885,5 +1969,140 @@ mod tests {
         start(&mut d, 1, 2, "https://other.test/");
         title(&mut d, 1, "Other");
         assert_eq!(history_writes(&mut d), vec![]);
+    }
+
+    // ---- History page ----------------------------------------------------------------------
+
+    fn jobs(d: &mut Dispatcher) -> Vec<Job> {
+        d.take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Service(job) => Some(job),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn message(d: &mut Dispatcher, tab: u64, source: &str, json: &str) {
+        d.handle(EngineEvent::PageMessage {
+            tab: TabId(tab),
+            source: source.into(),
+            json: json.into(),
+        });
+    }
+
+    const QUERY: &str = r#"{"type":"query","id":1,"text":"","after":null}"#;
+
+    #[test]
+    fn ctrl_h_opens_history_once_and_then_switches_to_it() {
+        let (mut d, _engine) = running();
+        d.execute(Command::OpenHistory);
+        let history = active(&d);
+        assert_ne!(history, TabId(1));
+        assert_eq!(
+            d.tabs().get(history).unwrap().display_url(),
+            "drift://history"
+        );
+        d.execute(Command::ActivateTab(TabId(1)));
+        d.execute(Command::OpenHistory);
+        assert_eq!(active(&d), history);
+        assert_eq!(d.tabs().len(), 2);
+    }
+
+    #[test]
+    fn only_the_history_page_still_shown_in_its_tab_may_send_requests() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, HISTORY_URL);
+        d.take_effects();
+        message(&mut d, 1, HISTORY_URL, QUERY);
+        assert!(matches!(
+            jobs(&mut d).as_slice(),
+            [Job::HistoryQuery {
+                to: ReplyTo {
+                    tab: TabId(1),
+                    request: 1
+                },
+                ..
+            }]
+        ));
+        message(
+            &mut d,
+            1,
+            HISTORY_URL,
+            r#"{"type":"delete","id":2,"visits":[5,6]}"#,
+        );
+        assert!(matches!(
+            jobs(&mut d).as_slice(),
+            [Job::HistoryDelete { visits, .. }] if visits == &[5, 6]
+        ));
+
+        // Another internal page, or a tab that has moved on, gets nothing.
+        message(&mut d, 1, PERFORMANCE_URL, QUERY);
+        assert_eq!(jobs(&mut d), vec![]);
+        load_page(&mut d, 1, 2, "https://example.com/");
+        d.take_effects();
+        message(&mut d, 1, HISTORY_URL, QUERY);
+        assert_eq!(jobs(&mut d), vec![]);
+    }
+
+    #[test]
+    fn the_history_page_can_open_files_but_nothing_else() {
+        let (mut d, engine) = running();
+        load_page(&mut d, 1, 1, HISTORY_URL);
+        engine.take_calls();
+        for url in [
+            "javascript:alert(1)",
+            "drift://performance",
+            PERFORMANCE_URL,
+        ] {
+            let json = format!(r#"{{"type":"open","url":"{url}","newTab":false}}"#);
+            message(&mut d, 1, HISTORY_URL, &json);
+        }
+        assert_eq!(engine.take_calls(), vec![]);
+
+        message(
+            &mut d,
+            1,
+            HISTORY_URL,
+            r#"{"type":"open","url":"file:///C:/notes.html","newTab":true}"#,
+        );
+        assert_eq!(d.tabs().len(), 2, "a background tab");
+        assert_eq!(active(&d), TabId(1));
+        message(
+            &mut d,
+            1,
+            HISTORY_URL,
+            r#"{"type":"open","url":"file:///C:/notes.html","newTab":false}"#,
+        );
+        assert_eq!(
+            engine.take_calls(),
+            vec![Call::Navigate(TabId(1), "file:///C:/notes.html".into())]
+        );
+    }
+
+    #[test]
+    fn small_site_icons_are_stored_once() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, "https://www.example.com/a");
+        d.take_effects();
+        let icon = |d: &mut Dispatcher, png: Vec<u8>| {
+            d.handle(EngineEvent::FaviconChanged { tab: TabId(1), png })
+        };
+        icon(&mut d, vec![1, 2, 3]);
+        assert_eq!(
+            jobs(&mut d),
+            vec![Job::History(HistoryWrite::Icon {
+                host: "www.example.com".into(),
+                png: vec![1, 2, 3],
+            })]
+        );
+        icon(&mut d, vec![1, 2, 3]);
+        icon(&mut d, vec![0; MAX_STORED_ICON + 1]);
+        assert_eq!(jobs(&mut d), vec![], "unchanged or too big");
+
+        load_page(&mut d, 1, 2, NEW_TAB_URL);
+        d.take_effects();
+        icon(&mut d, vec![4]);
+        assert_eq!(jobs(&mut d), vec![], "Drift's own pages");
     }
 }

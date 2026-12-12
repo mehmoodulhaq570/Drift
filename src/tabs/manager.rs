@@ -12,11 +12,14 @@ pub const INTERNAL_HOST: &str = "drift.internal";
 pub const NEW_TAB_URL: &str = "https://drift.internal/newtab.html";
 /// The performance page: tab states, process-group memory and memory pressure.
 pub const PERFORMANCE_URL: &str = "https://drift.internal/performance.html";
+/// The history page: visits by day, search and delete.
+pub const HISTORY_URL: &str = "https://drift.internal/history.html";
 
 /// Drift's internal pages: the `drift://` name the user types and sees, and the URL served.
-const INTERNAL_PAGES: [(&str, &str); 2] = [
+const INTERNAL_PAGES: [(&str, &str); 3] = [
     ("drift://newtab", NEW_TAB_URL),
     ("drift://performance", PERFORMANCE_URL),
+    ("drift://history", HISTORY_URL),
 ];
 
 /// The served URL for a `drift://` name (case-insensitive, trailing `/` allowed).

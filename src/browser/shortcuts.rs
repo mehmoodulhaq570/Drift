@@ -16,6 +16,7 @@ mod vk {
     pub const DIGIT_9: u32 = 0x39;
     pub const D: u32 = 0x44;
     pub const F: u32 = 0x46;
+    pub const H: u32 = 0x48;
     pub const L: u32 = 0x4C;
     pub const R: u32 = 0x52;
     pub const T: u32 = 0x54;
@@ -55,6 +56,7 @@ pub fn command_for(chord: KeyChord) -> Option<Command> {
         (RIGHT, false, false, true) | (BROWSER_FORWARD, ..) => Command::Forward,
         (ESCAPE, false, false, false) => Command::Stop,
         (T, true, false, false) => Command::NewTab,
+        (H, true, false, false) => Command::OpenHistory,
         (T, true, true, false) => Command::ReopenClosedTab,
         (W, true, false, false) | (F4, true, false, false) => Command::CloseActiveTab,
         (TAB, true, false, false) | (PAGE_DOWN, true, false, false) => Command::CycleTab(1),

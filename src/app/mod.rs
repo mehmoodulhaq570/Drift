@@ -47,20 +47,17 @@ use crate::{
         paths::DriftPaths,
         window::{CaptionButton, FrameHit, MenuItem, Restore},
     },
-    services::{
-        session_writer::SessionWriter,
-        worker::{Job, ServiceWorker},
-    },
+    services::{session_writer::SessionWriter, worker::ServiceWorker},
     storage::session,
     storage::settings,
     tabs::{
         lifecycle::Lifecycle,
-        manager::{INTERNAL_HOST, PERFORMANCE_URL},
+        manager::{HISTORY_URL, INTERNAL_HOST, PERFORMANCE_URL},
     },
     ui::{
         address_bar::AddressBar,
         chrome::{self, ChromeHit, ChromeInput, ChromeLayout},
-        layout, new_tab_page,
+        history_page, layout, new_tab_page,
         performance_page::{self, PageLoad, ReportInput},
         renderer::{ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
         theme,
@@ -207,6 +204,8 @@ fn app_menu() -> Menu {
             true,
         )
         .separator()
+        .item("History\tCtrl+H", Command::OpenHistory, true)
+        .separator()
         .item("Full screen\tF11", Command::ToggleFullscreen, true)
         .separator()
         .item("Exit", Command::Quit, true)
@@ -291,7 +290,10 @@ impl App {
             started,
         );
         let session_writer = SessionWriter::start(paths.session.clone());
-        let services = ServiceWorker::start(paths.db.clone());
+        let services = ServiceWorker::start(
+            paths.db.clone(),
+            platform::window::poster(hwnd, message_loop::WM_APP_SERVICE_REPLY),
+        );
         let resources = ResourceManager::new(prefs);
         let sampler = Sampler::start(
             sample_interval(resources.pressure()),
@@ -347,6 +349,9 @@ impl App {
         }
         if let Err(e) = performance_page::install(&self.paths.pages) {
             warn!(error = %e, "couldn't write the performance page");
+        }
+        if let Err(e) = history_page::install(&self.paths.pages) {
+            warn!(error = %e, "couldn't write the history page");
         }
         debug!(
             ms = self.started.elapsed().as_millis(),
@@ -486,7 +491,7 @@ impl App {
                     }
                 }
             }
-            Effect::History(write) => self.services.send(Job::History(write)),
+            Effect::Service(job) => self.services.send(job),
             Effect::Fatal(message) => {
                 error!(message, "closing after a fatal error");
                 platform::window::error_dialog(Some(self.hwnd), &message);
@@ -498,6 +503,19 @@ impl App {
     fn execute(&mut self, command: Command) {
         self.browser.execute(command);
         self.apply_effects();
+    }
+
+    /// Answers from the service worker: post each to the history page that asked, if that tab
+    /// still shows it (the engine checks the page's URL; a sleeping tab gets nothing).
+    pub fn drain_service_replies(&mut self) {
+        for reply in self.services.take_replies() {
+            let json = history_page::reply_json(&reply);
+            match self.browser.post_json(reply.to.tab, HISTORY_URL, &json) {
+                Ok(true) => {}
+                Ok(false) => debug!(tab = ?reply.to.tab, "history reply dropped: page left"),
+                Err(e) => debug!(tab = ?reply.to.tab, error = %e, "history reply dropped"),
+            }
+        }
     }
 
     pub fn drain_engine_events(&mut self) {
