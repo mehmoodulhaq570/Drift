@@ -622,13 +622,14 @@ All services run on the service worker thread (§5) and expose a typed request/r
 
 ### 12.2 SQLite schema (initial)
 
-```sql
-CREATE TABLE schema_version (version INTEGER NOT NULL);
+Each feature adds its tables in its own migration; history (`urls`, `visits`) is `0001_history.sql`.
+The tables for bookmarks, downloads and permissions below are the plan until their migrations land.
 
+```sql
 CREATE TABLE urls (
   id INTEGER PRIMARY KEY,
   url TEXT NOT NULL UNIQUE,
-  title TEXT,
+  title TEXT NOT NULL DEFAULT '',
   visit_count INTEGER NOT NULL DEFAULT 0,
   typed_count INTEGER NOT NULL DEFAULT 0,
   last_visit INTEGER NOT NULL           -- unix ms
@@ -637,9 +638,10 @@ CREATE TABLE visits (
   id INTEGER PRIMARY KEY,
   url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
   visit_time INTEGER NOT NULL,
-  transition INTEGER NOT NULL           -- typed, link, reload, …
+  transition INTEGER NOT NULL           -- 0 = link, 1 = typed (reloads aren't recorded)
 );
 CREATE INDEX visits_time ON visits(visit_time);
+CREATE INDEX visits_url ON visits(url_id);
 
 CREATE TABLE bookmarks (
   id INTEGER PRIMARY KEY,
@@ -672,7 +674,9 @@ CREATE TABLE site_permissions (
 );
 ```
 
-Migrations are numbered SQL files applied at startup inside a transaction.
+Migrations are numbered SQL files built into the exe (`src/storage/migrations/`), applied on the service
+worker thread when it opens the database, each in its own transaction. `PRAGMA user_version` records how
+many have run (ADR 0008).
 
 ### 12.3 Session file
 

@@ -2,12 +2,23 @@
 
 > Snapshot of where the project stands, for picking up work in a new session.
 > **Last updated:** 2026-12-12 · **Version:** 0.4.0 (released: merged into `main`, tag `v0.4.0`)
-> · **Current milestone:** MVP 0.5 — Services (not started)
+> · **Current milestone:** MVP 0.5 — Services (step 1 of 9 done on branch `0.5`)
 
 ## Start here (next session)
 
+**MVP 0.5 is under way on branch `0.5`** (acceptance criteria: ARCHITECTURE.md §18). Agreed order:
+1. ✅ **SQLite foundation + visit recording** (2026-12-12, ADR 0008) — `storage/db.rs` (WAL, migrations by
+   `PRAGMA user_version`, damaged file set aside), `services/worker.rs` (`drift-services` thread owns the
+   connection, write-only jobs), `services/history.rs`. The dispatcher decides what is a visit: typed/link;
+   reloads, restored/discarded tabs, `drift.internal`, error pages and non-http(s)/file URLs are skipped;
+   `pushState` changes count unless only the fragment changed; titles update ≤ 5 times per visit.
+2. **History page** `drift://history` (search, delete). Needs the reply path (`WM_APP_SERVICE_REPLY`) and
+   probably favicon storage. Retention decided (2026-12-12): keep 90 days, like Chrome.
+3. **Address bar suggestions** (history, later bookmarks; < 50 ms p95 at 10 000 entries, off the UI thread).
+4. Bookmarks · 5. Downloads · 6. Permissions + site info · 7. Privacy + InPrivate (no history jobs:
+   `Dispatcher::page_loaded`) · 8. `drift://settings` · 9. Find in page, zoom, print.
+
 **0.4.0 is released** (2026-12-12): `0.4` merged into `main` (fast-forward), tag `v0.4.0`. Not pushed.
-Next: plan MVP 0.5 (services) on a new branch `0.5`; ARCHITECTURE.md §18 has its acceptance criteria.
 
 Done on 2026-12-12: **step 6 benchmark run** (`docs/benchmarks/0.4.md`). Full run 13:03–14:18, then 2 memory
 rounds rerun (14:31–15:01) because round 2 hit a network problem (offline / name not resolved in Drift's log).
@@ -66,6 +77,8 @@ Added on branch `0.4` (not released yet):
   adopted popups.
 - **0007** Internal page data: `drift://` pages are static files in `pages\`; live data goes in as JSON through
   `Engine::post_json`, checked against the view's URL, only to the active, loaded page.
+- **0008** Service worker + SQLite: one thread owns `drift.db`; migrations by `user_version`; only a damaged
+  file is set aside; what history records.
 
 ## Measurements (`docs/benchmarks/`)
 
@@ -96,6 +109,10 @@ Added on branch `0.4` (not released yet):
   Found and fixed a bug: only one tab was ever discarded under High (the already-discarded tab took the per-tick
   budget every tick). Fixed, 30 tabs: 30 of 30 discarded in 29 s, Drift commit 4363 → 394 MB, GPU process
   419 → 115 MB. Monitor in release: 0.55–0.93 ms per reading — no cheaper than debug (Windows calls).
+- **0.5 step 1, A/B vs. v0.4.0** (2026-12-12, `bench.ps1 -Runs 5`, release builds): window shown 45 vs. 45 ms
+  (median), first page 879 vs. 976 ms (noise); idle group 81.0 vs. 80.9 MB, `drift.exe` 13.9 vs. 13.6 MB.
+  `drift.db` opened in 23 ms when created, 1–4 ms after (on the worker thread). Live: 5 runs → 1 URL,
+  5 visits, title "Example Domain", no slow jobs. `drift.exe` 1.9 → 3.6 MB (bundled SQLite).
 - **0.4 vs. Chrome and Edge** (2026-12-12, `docs/benchmarks/0.4.md`, every browser's tabs brought to the front):
   window 89 vs. 409 / 470 ms; first paint 620 vs. 664 / 813 ms; RAM all tabs running 1827 vs. 1951 / 1840 MB;
   after 3 min idle −33 % vs. Edge; after 11 min (tabs asleep) 466 vs. 1724 MB (Edge), −73 %; commit level with Edge.
@@ -107,15 +124,15 @@ Added on branch `0.4` (not released yet):
 | `app/` | Window wiring, message loop, applies dispatcher `Effect`s, menus, queued window actions, dev commands |
 | `browser/` | `dispatcher.rs` (commands + engine events → tab state, engine calls, effects), navigation, shortcuts, error pages |
 | `tabs/` | `manager.rs` (records, order, pinned group, closed stack), `lifecycle.rs` (pure state machine) |
-| `services/` | `session_writer.rs` (background thread, coalesced atomic writes) |
+| `services/` | `session_writer.rs` (background thread, coalesced atomic writes), `worker.rs` (`drift-services` thread, owns `drift.db`), `history.rs` (what is recorded, visit SQL) |
 | `engine/` | `Engine` trait, `webview2.rs` (the only WebView2 code), `fake.rs` (test engine) |
 | `performance/` | `memory_monitor.rs` (system memory), `sampler.rs` (monitor thread), `group_memory.rs` (pure: sums, budget interval, process reconcile), `pressure.rs`, `policy.rs` (pure), `resource_manager.rs` |
-| `storage/` | `settings.toml`, `session.toml` |
+| `storage/` | `settings.toml`, `session.toml`, `db.rs` (`drift.db`: open, migrations in `migrations/`) |
 | `platform/` | Custom frame, Direct2D/WIC canvas, keyboard, paths, `process.rs` (process memory counters) — `unsafe` lives here and in `engine/` |
 | `ui/` | Pure layout + hit testing (`chrome`, `tab_strip`, `toolbar`), `renderer.rs`, tokens, icons, address field, new-tab page, `performance_page.rs` (pure report builder; page in `assets/pages/performance.html`) |
 | `models/` | Plain data: ids, geometry, keys, navigation, resource prefs (incl. never-sleep matching), engine processes, session |
 
-Tests: **174 unit tests** (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
+Tests: **190 unit tests** (incl. migrations, damaged/newer database, visit rules) (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
 group budget, never-sleep matching, the performance report); `cargo clippy --all-targets -D warnings` clean.
 
 ## Open items

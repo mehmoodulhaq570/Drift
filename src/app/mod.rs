@@ -47,7 +47,10 @@ use crate::{
         paths::DriftPaths,
         window::{CaptionButton, FrameHit, MenuItem, Restore},
     },
-    services::session_writer::SessionWriter,
+    services::{
+        session_writer::SessionWriter,
+        worker::{Job, ServiceWorker},
+    },
     storage::session,
     storage::settings,
     tabs::{
@@ -176,6 +179,8 @@ pub struct App {
     policy_paused: bool,
     /// Saves the tabs on every change (crash recovery); flushes when dropped.
     session_writer: SessionWriter,
+    /// Owns `drift.db`; history is written there, never on the UI thread.
+    services: ServiceWorker,
     last_session: Session,
     started: Instant,
 }
@@ -286,6 +291,7 @@ impl App {
             started,
         );
         let session_writer = SessionWriter::start(paths.session.clone());
+        let services = ServiceWorker::start(paths.db.clone());
         let resources = ResourceManager::new(prefs);
         let sampler = Sampler::start(
             sample_interval(resources.pressure()),
@@ -324,6 +330,7 @@ impl App {
             window_actions: Vec::new(),
             policy_paused: message_loop::dev_commands(),
             session_writer,
+            services,
             last_session,
             started,
         };
@@ -479,6 +486,7 @@ impl App {
                     }
                 }
             }
+            Effect::History(write) => self.services.send(Job::History(write)),
             Effect::Fatal(message) => {
                 error!(message, "closing after a fatal error");
                 platform::window::error_dialog(Some(self.hwnd), &message);

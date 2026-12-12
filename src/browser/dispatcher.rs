@@ -14,13 +14,18 @@ use super::{
 };
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
-    models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId, url_host},
+    models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId, VisitSource, url_host},
     performance::policy::{LOADING_PROTECTION, TabAction, TabResourceInfo},
+    services::history::{self, HistoryWrite},
     tabs::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
-        manager::{NEW_TAB_URL, TabManager},
+        manager::{INTERNAL_HOST, NEW_TAB_URL, TabManager},
     },
 };
+
+/// Title changes written to history per visit: enough for "Loading…" → the real title, without
+/// a write every second from pages that animate their title.
+const TITLE_UPDATES_PER_VISIT: u8 = 5;
 
 /// What the window has to do after a command or event. Applied in order by the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +54,8 @@ pub enum Effect {
     },
     /// Unrecoverable: tell the user and close.
     Fatal(String),
+    /// Record a visit or a page title (sent to the service worker).
+    History(HistoryWrite),
 }
 
 /// Starts a fresh engine after the old one's browser process died.
@@ -99,7 +106,13 @@ impl Dispatcher {
             info!(tabs = restored.len(), "session restored");
         }
         let first = match open_url {
-            Some(url) => tabs.open(url),
+            Some(url) => {
+                let id = tabs.open(url);
+                if let Some(tab) = tabs.get_mut(id) {
+                    tab.next_visit = Some(VisitSource::Link);
+                }
+                id
+            }
             None => restored
                 .get(session.active)
                 .or(restored.last())
@@ -380,6 +393,9 @@ impl Dispatcher {
             Command::Navigate(input) => match navigation::resolve(&input, &self.search) {
                 Ok(resolved) => {
                     if let Some(tab) = active {
+                        if let Some(t) = self.tabs.get_mut(tab) {
+                            t.next_visit = Some(VisitSource::Typed);
+                        }
                         self.load(tab, resolved.into_url());
                     }
                 }
@@ -395,11 +411,15 @@ impl Dispatcher {
                 let Some(tab) = self.tabs.active() else {
                     return;
                 };
+                let id = tab.id;
                 if tab.showing_error {
-                    // Reloading would reload the error page itself; retry the real URL.
-                    let (id, url) = (tab.id, tab.url.clone());
+                    // Reloading would reload the error page itself; retry the real URL. The
+                    // page never loaded, so it counts as the visit that failed (e.g. typed).
+                    let url = tab.url.clone();
+                    self.set_next_visit(id, tab.visit);
                     self.load(id, url);
                 } else {
+                    self.set_next_visit(id, VisitSource::Reload);
                     self.on_active("reload", |e, tab| e.reload(tab, bypass_cache));
                 }
             }
@@ -456,6 +476,7 @@ impl Dispatcher {
                         bypass_cache: false,
                     });
                 } else if self.tabs.get(id).is_some_and(|t| t.lifecycle.has_view()) {
+                    self.set_next_visit(id, VisitSource::Reload);
                     self.warn_on_err(id, "reload", |e, tab| e.reload(tab, false));
                 }
             }
@@ -518,6 +539,8 @@ impl Dispatcher {
     /// `window.open` / `target=_blank`: a new tab next to the opener, owning the page's popup.
     fn open_popup(&mut self, opener: TabId, url: String, request: NewWindowRequest) {
         let id = self.tabs.open_after(opener, url);
+        // Whether the page navigates its popup or the tab loads the URL itself, it's a link.
+        self.set_next_visit(id, VisitSource::Link);
         match self.engine.adopt_new_window(request, id, self.view_bounds) {
             Ok(()) => {
                 if let Some(tab) = self.tabs.get_mut(id) {
@@ -653,6 +676,10 @@ impl Dispatcher {
                 if std::mem::take(&mut t.expect_error_page) {
                     return;
                 }
+                // Redirects keep their navigation's id, and its source.
+                if t.navigation != Some(navigation) {
+                    t.visit = t.next_visit.take().unwrap_or(VisitSource::Link);
+                }
                 t.navigation = Some(navigation);
                 t.showing_error = false;
                 t.loading = true;
@@ -689,9 +716,17 @@ impl Dispatcher {
                 let showing_error = t.showing_error;
                 self.on_tab_changed(tab);
                 match outcome {
-                    LoadOutcome::Success => self.log_first_load(tab),
+                    LoadOutcome::Success => {
+                        self.log_first_load(tab);
+                        if !showing_error {
+                            self.page_loaded(tab);
+                        }
+                    }
                     LoadOutcome::Cancelled => {}
                     LoadOutcome::Failed(error) => {
+                        if let Some(t) = self.tabs.get_mut(tab) {
+                            t.history_url = None;
+                        }
                         if !showing_error {
                             info!(?tab, ?error, "navigation failed");
                             self.show_error(tab, ErrorPage::Network(error));
@@ -704,12 +739,14 @@ impl Dispatcher {
                 if let Some(t) = self.tabs.get_mut(tab).filter(|t| !t.showing_error) {
                     t.url = url;
                     self.on_tab_changed(tab);
+                    self.address_changed_in_page(tab);
                 }
             }
             EngineEvent::TitleChanged { tab, title } => {
                 if let Some(t) = self.tabs.get_mut(tab) {
                     t.title = title;
                     self.on_tab_changed(tab);
+                    self.title_changed(tab);
                 }
             }
             EngineEvent::HistoryChanged {
@@ -795,6 +832,10 @@ impl Dispatcher {
             return;
         };
         let pending = tab.pending.take();
+        if pending.is_some() && tab.next_visit.is_none() {
+            // A restored, discarded or crashed tab loading its page again: not a new visit.
+            tab.next_visit = Some(VisitSource::Reload);
+        }
         let muted = tab.muted;
         if !self.first_view_logged {
             self.first_view_logged = true;
@@ -812,6 +853,75 @@ impl Dispatcher {
         if let Some(url) = pending {
             self.load(id, url);
         }
+    }
+
+    // ---- History -------------------------------------------------------------------------
+
+    fn set_next_visit(&mut self, id: TabId, source: VisitSource) {
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.next_visit = Some(source);
+        }
+    }
+
+    /// A page finished loading: record the visit unless it only came back (reload, restore).
+    fn page_loaded(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        tab.history_url = history_url(&tab.url);
+        tab.title_updates_left = TITLE_UPDATES_PER_VISIT;
+        let Some(url) = tab.history_url.clone() else {
+            return;
+        };
+        if tab.visit != VisitSource::Reload {
+            self.effects.push(Effect::History(HistoryWrite::Visit {
+                url,
+                title: tab.title.clone(),
+                typed: tab.visit == VisitSource::Typed,
+            }));
+        }
+    }
+
+    /// The address changed without a new document (a single-page app, `history.pushState`):
+    /// a new visit unless only the `#fragment` changed. Changes during a load belong to it.
+    fn address_changed_in_page(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(id).filter(|t| t.navigation.is_none()) else {
+            return;
+        };
+        let Some(url) = history_url(&tab.url) else {
+            return;
+        };
+        let same_page = tab
+            .history_url
+            .as_deref()
+            .is_some_and(|seen| history::without_fragment(seen) == history::without_fragment(&url));
+        if same_page {
+            return;
+        }
+        tab.visit = VisitSource::Link;
+        self.page_loaded(id);
+    }
+
+    /// The shown page set its title: update the stored one (a few times per visit at most).
+    /// During a load the title belongs to the incoming page and is recorded with it.
+    fn title_changed(&mut self, id: TabId) {
+        let Some(tab) = self
+            .tabs
+            .get_mut(id)
+            .filter(|t| t.navigation.is_none() && t.title_updates_left > 0)
+        else {
+            return;
+        };
+        let (Some(url), title) = (tab.history_url.clone(), tab.title.trim()) else {
+            return;
+        };
+        if title.is_empty() {
+            return;
+        }
+        tab.title_updates_left -= 1;
+        let title = title.to_owned();
+        self.effects
+            .push(Effect::History(HistoryWrite::Title { url, title }));
     }
 
     fn on_view_failed(&mut self, id: TabId, message: &str) {
@@ -911,6 +1021,11 @@ impl Dispatcher {
             warn!(error = %e, ?tab, "{what} failed");
         }
     }
+}
+
+/// `url` as stored in history, or `None` for pages it skips (Drift's own pages included).
+fn history_url(url: &str) -> Option<String> {
+    history::recordable_url(url).filter(|u| !url_host(u).eq_ignore_ascii_case(INTERNAL_HOST))
 }
 
 #[cfg(test)]
@@ -1599,5 +1714,176 @@ mod tests {
         d.execute(Command::CloseOtherTabs(TabId(1)));
         assert_eq!(d.tabs().len(), 1);
         assert_eq!(active(&d), TabId(1));
+    }
+
+    // ---- History ---------------------------------------------------------------------------
+
+    fn history_writes(d: &mut Dispatcher) -> Vec<HistoryWrite> {
+        d.take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::History(write) => Some(write),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn visit(url: &str, title: &str, typed: bool) -> HistoryWrite {
+        HistoryWrite::Visit {
+            url: url.into(),
+            title: title.into(),
+            typed,
+        }
+    }
+
+    fn start(d: &mut Dispatcher, tab: u64, navigation: u64, url: &str) {
+        d.handle(EngineEvent::NavigationStarting {
+            tab: TabId(tab),
+            navigation,
+            url: url.into(),
+        });
+    }
+
+    fn finish(d: &mut Dispatcher, tab: u64, navigation: u64, outcome: LoadOutcome) {
+        d.handle(EngineEvent::NavigationCompleted {
+            tab: TabId(tab),
+            navigation,
+            outcome,
+        });
+    }
+
+    fn load_page(d: &mut Dispatcher, tab: u64, navigation: u64, url: &str) {
+        start(d, tab, navigation, url);
+        finish(d, tab, navigation, LoadOutcome::Success);
+    }
+
+    fn title(d: &mut Dispatcher, tab: u64, title: &str) {
+        d.handle(EngineEvent::TitleChanged {
+            tab: TabId(tab),
+            title: title.into(),
+        });
+    }
+
+    fn source(d: &mut Dispatcher, tab: u64, url: &str) {
+        d.handle(EngineEvent::SourceChanged {
+            tab: TabId(tab),
+            url: url.into(),
+        });
+    }
+
+    #[test]
+    fn typed_and_link_visits_are_recorded_but_not_drift_pages() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, NEW_TAB_URL);
+        assert_eq!(history_writes(&mut d), vec![]);
+
+        d.execute(Command::Navigate("https://example.com/".into()));
+        start(&mut d, 1, 2, "https://example.com/");
+        title(&mut d, 1, "Example");
+        finish(&mut d, 1, 2, LoadOutcome::Success);
+        assert_eq!(
+            history_writes(&mut d),
+            vec![visit("https://example.com/", "Example", true)]
+        );
+
+        // A link (the page starts the navigation), through a redirect with the same id.
+        start(&mut d, 1, 3, "https://example.com/go");
+        start(&mut d, 1, 3, "https://example.org/landed");
+        finish(&mut d, 1, 3, LoadOutcome::Success);
+        assert_eq!(
+            history_writes(&mut d),
+            vec![visit("https://example.org/landed", "Example", false)]
+        );
+    }
+
+    #[test]
+    fn reloads_are_not_visits_but_retrying_a_failed_typed_load_is() {
+        let (mut d, _engine) = running();
+        d.execute(Command::Navigate("https://example.com/".into()));
+        load_page(&mut d, 1, 1, "https://example.com/");
+        history_writes(&mut d);
+
+        d.execute(Command::Reload {
+            bypass_cache: false,
+        });
+        load_page(&mut d, 1, 2, "https://example.com/");
+        assert_eq!(history_writes(&mut d), vec![]);
+
+        d.execute(Command::Navigate("https://offline.test/".into()));
+        start(&mut d, 1, 3, "https://offline.test/");
+        finish(&mut d, 1, 3, LoadOutcome::Failed(NavError::Offline));
+        start(&mut d, 1, 4, "about:blank"); // Drift's error page
+        assert_eq!(history_writes(&mut d), vec![]);
+        d.execute(Command::Reload {
+            bypass_cache: false,
+        });
+        load_page(&mut d, 1, 5, "https://offline.test/");
+        assert_eq!(
+            history_writes(&mut d),
+            vec![visit("https://offline.test/", "", true)]
+        );
+    }
+
+    #[test]
+    fn restored_tabs_reloading_are_not_visits_but_a_url_to_open_is() {
+        let (mut d, _engine) = restoring(saved(2, 0), Some("https://cli.test/"));
+        let opened = active(&d);
+        d.handle(EngineEvent::ViewReady(opened));
+        load_page(&mut d, opened.0, 1, "https://cli.test/");
+        assert_eq!(
+            history_writes(&mut d),
+            vec![visit("https://cli.test/", "", false)]
+        );
+
+        d.execute(Command::ActivateTab(TabId(1)));
+        d.handle(EngineEvent::ViewReady(TabId(1)));
+        load_page(&mut d, 1, 2, "https://0.test/");
+        assert_eq!(history_writes(&mut d), vec![]);
+        // Following a link from the restored page is a visit again.
+        load_page(&mut d, 1, 3, "https://0.test/next");
+        assert_eq!(
+            history_writes(&mut d),
+            vec![visit("https://0.test/next", "Tab 0", false)]
+        );
+    }
+
+    #[test]
+    fn in_page_address_changes_are_visits_unless_only_the_fragment_changed() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, "https://video.test/");
+        history_writes(&mut d);
+
+        source(&mut d, 1, "https://video.test/watch?v=1");
+        assert_eq!(
+            history_writes(&mut d),
+            vec![visit("https://video.test/watch?v=1", "", false)]
+        );
+        source(&mut d, 1, "https://video.test/watch?v=1#t=30");
+        assert_eq!(history_writes(&mut d), vec![]);
+    }
+
+    #[test]
+    fn titles_update_the_visit_a_few_times_and_not_during_a_load() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, "https://chat.test/");
+        history_writes(&mut d);
+
+        for n in 0..8 {
+            title(&mut d, 1, &format!("({n}) Chat"));
+        }
+        let titles = history_writes(&mut d);
+        assert_eq!(titles.len(), usize::from(TITLE_UPDATES_PER_VISIT));
+        assert_eq!(
+            titles[0],
+            HistoryWrite::Title {
+                url: "https://chat.test/".into(),
+                title: "(0) Chat".into()
+            }
+        );
+
+        // While the next page loads, its title must not be written to the previous URL.
+        start(&mut d, 1, 2, "https://other.test/");
+        title(&mut d, 1, "Other");
+        assert_eq!(history_writes(&mut d), vec![]);
     }
 }

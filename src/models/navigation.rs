@@ -17,3 +17,15 @@ pub enum LoadOutcome {
     Cancelled,
     Failed(NavError),
 }
+
+/// How a navigation began, for history. Typed visits rank higher in address bar suggestions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisitSource {
+    /// Entered in the address bar.
+    Typed,
+    /// A link, a redirect, back/forward or the page itself.
+    Link,
+    /// The page coming back: a reload, a restored session tab or a discarded tab waking up.
+    /// Not a new visit, so it isn't recorded.
+    Reload,
+}

@@ -4,7 +4,7 @@
 use std::{collections::VecDeque, rc::Rc, time::Instant};
 
 use super::lifecycle::Lifecycle;
-use crate::models::TabId;
+use crate::models::{TabId, VisitSource};
 
 /// Host Drift's internal pages are served from (a virtual host mapped to a local folder).
 pub const INTERNAL_HOST: &str = "drift.internal";
@@ -82,6 +82,16 @@ pub struct BrowserTab {
     pub expect_error_page: bool,
     /// When the tab last stopped being the active one (`None` while it is active or never was).
     pub last_active: Option<Instant>,
+    /// How the next navigation began, when Drift starts it; `None` means the page did (a link).
+    pub next_visit: Option<VisitSource>,
+    /// How the current navigation began.
+    pub visit: VisitSource,
+    /// The page shown, as stored in history (`None` for pages history skips). Title updates
+    /// and in-page address changes are compared against it.
+    pub history_url: Option<String>,
+    /// Title updates still written for `history_url`; caps writes from pages that keep
+    /// changing their title (unread counters, tickers).
+    pub title_updates_left: u8,
 }
 
 impl BrowserTab {
@@ -106,6 +116,10 @@ impl BrowserTab {
             showing_error: false,
             expect_error_page: false,
             last_active: None,
+            next_visit: None,
+            visit: VisitSource::Link,
+            history_url: None,
+            title_updates_left: 0,
         }
     }
 

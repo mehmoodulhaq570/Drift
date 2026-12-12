@@ -8,6 +8,8 @@ license = "UNLICENSED"
 publish = false
 
 [dependencies]
+# History, bookmarks, downloads and permissions (drift.db). Bundled: no SQLite DLL to ship.
+rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 # JSON for Drift's internal pages (`drift://performance` receives its data as a web message);
 # tab titles and URLs are arbitrary text, so the escaping must be right.
