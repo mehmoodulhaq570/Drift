@@ -13,6 +13,9 @@ const EDIT_RIGHT_PADDING: f32 = 14.0;
 /// The "N sleeping" pill (tokens.md §8, Memory pill), left of the menu button.
 const MEMORY_PILL_W: f32 = 100.0;
 const MEMORY_PILL_H: f32 = 30.0;
+/// The star button at the right end of the address pill (mockup: 28 dip round button).
+const STAR: f32 = 28.0;
+const STAR_RIGHT: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarLayout {
@@ -28,6 +31,9 @@ pub struct ToolbarLayout {
     pub address_icon: RectF,
     /// Where the native text field sits while editing.
     pub edit: RectF,
+    /// The star button inside the pill. Its space is kept even when the page can't be
+    /// bookmarked, so the text field doesn't change width between pages.
+    pub star: RectF,
 }
 
 /// Lays out the toolbar row for a window `width` DIPs wide, with room for the memory pill when
@@ -62,11 +68,17 @@ pub fn layout(width: f32, memory_pill: bool) -> ToolbarLayout {
         size::GLYPH,
         size::GLYPH,
     );
+    let star = RectF::new(
+        (address.right() - STAR_RIGHT - STAR).max(pill_x),
+        mid - STAR / 2.0,
+        STAR.min(pill_w),
+        STAR,
+    );
     let edit_x = address_icon.right() + 8.0;
     let edit = RectF::new(
         edit_x,
         mid - EDIT_HEIGHT / 2.0,
-        (address.right() - EDIT_RIGHT_PADDING - edit_x).max(0.0),
+        (star.x - EDIT_RIGHT_PADDING / 2.0 - edit_x).max(0.0),
         EDIT_HEIGHT,
     );
     ToolbarLayout {
@@ -78,6 +90,7 @@ pub fn layout(width: f32, memory_pill: bool) -> ToolbarLayout {
         address,
         address_icon,
         edit,
+        star,
     }
 }
 
@@ -111,6 +124,14 @@ mod tests {
         assert!(t.edit.x > t.address_icon.right());
         assert!(t.edit.right() < t.address.right());
         assert!(t.edit.y > t.address.y && t.edit.bottom() < t.address.bottom());
+    }
+
+    #[test]
+    fn star_sits_at_the_right_end_of_the_pill_after_the_field() {
+        let t = layout(1280.0, false);
+        assert_eq!(t.star.right(), t.address.right() - STAR_RIGHT);
+        assert!(t.star.x > t.edit.right());
+        assert!(t.star.y > t.address.y && t.star.bottom() < t.address.bottom());
     }
 
     #[test]

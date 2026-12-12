@@ -114,7 +114,7 @@ fn record_visit(
     tx.commit()
 }
 
-fn clean_title(title: &str) -> String {
+pub(crate) fn clean_title(title: &str) -> String {
     title.trim().chars().take(MAX_TITLE_CHARS).collect()
 }
 
@@ -318,6 +318,15 @@ fn score(c: &Candidate, lower: &str, terms: &[&str], now: i64) -> f64 {
 }
 
 /// Icons for these sites, where stored.
+/// Whether `host`'s stored icon is exactly `png`.
+pub fn has_icon(conn: &Connection, host: &str, png: &[u8]) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare_cached("SELECT png = ?2 FROM favicons WHERE host = ?1")?;
+    Ok(stmt
+        .query_row(params![host, png], |r| r.get::<_, bool>(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
 pub fn icons_for(
     conn: &Connection,
     hosts: impl IntoIterator<Item = String>,
@@ -369,7 +378,16 @@ pub fn expire(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
     };
     let removed = urls.len();
     refresh_urls(&tx, urls)?;
-    tx.execute("DELETE FROM favicons WHERE updated < ?1", [cutoff])?;
+    // Bookmarked sites keep their icons: the bookmarks bar shows them.
+    let keep = super::bookmarks::hosts(&tx)?;
+    let stale = {
+        let mut stmt = tx.prepare("SELECT host FROM favicons WHERE updated < ?1")?;
+        stmt.query_map([cutoff], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for host in stale.iter().filter(|h| !keep.contains(*h)) {
+        tx.execute("DELETE FROM favicons WHERE host = ?1", [host])?;
+    }
     tx.commit()?;
     Ok(removed)
 }
@@ -654,6 +672,13 @@ mod tests {
         };
         apply(&mut conn, &icon("old.test"), old).unwrap();
         apply(&mut conn, &icon("both.test"), now).unwrap();
+        apply(&mut conn, &icon("kept.test"), old).unwrap();
+        let bookmark = super::super::bookmarks::BookmarkWrite::Add {
+            parent: super::super::bookmarks::BAR,
+            title: "Kept".into(),
+            url: "https://kept.test/".into(),
+        };
+        super::super::bookmarks::apply(&mut conn, &bookmark, old).unwrap();
 
         assert_eq!(expire(&mut conn, now).unwrap(), 2);
         let urls = urls_in(&query(&conn, &all("")).unwrap())
@@ -674,7 +699,11 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(icons, ["both.test"]);
+        assert_eq!(
+            icons,
+            ["both.test", "kept.test"],
+            "bookmarked sites keep icons"
+        );
     }
 
     /// Prints query times on 10 000 visits (the history page's worst case is a search that

@@ -17,6 +17,7 @@ use tracing::warn;
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_history.sql"),
     include_str!("migrations/0002_favicons.sql"),
+    include_str!("migrations/0003_bookmarks.sql"),
 ];
 
 /// Another Drift (or a writer still finishing) may hold the file for a moment.

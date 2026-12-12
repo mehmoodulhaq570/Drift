@@ -145,6 +145,8 @@ pub mod size {
     pub const TAB_PINNED_W: f32 = 40.0;
     pub const ADDRESS_HEIGHT: f32 = 36.0;
     pub const ADDRESS_MAX_W: f32 = 760.0;
+    /// The bookmarks bar row, under the toolbar when shown.
+    pub const BOOKMARK_BAR: f32 = 32.0;
 }
 
 pub mod radius {

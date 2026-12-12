@@ -18,6 +18,7 @@ use crate::{
     models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId, VisitSource, url_host},
     performance::policy::{LOADING_PROTECTION, TabAction, TabResourceInfo},
     services::{
+        bookmarks::{self, BookmarkWrite, Snapshot},
         history::{self, HistoryWrite},
         worker::{Job, ReplyTo},
     },
@@ -50,6 +51,7 @@ pub enum Effect {
     /// Tabs, toolbar state or loading changed: repaint the chrome (and re-check animations).
     Repaint,
     ToggleFullscreen,
+    ToggleBookmarkBar,
     /// The active page entered (`true`) or left element full screen.
     PageFullscreen(bool),
     OpenMenu,
@@ -78,6 +80,9 @@ pub struct Dispatcher {
     started: Instant,
     first_view_logged: bool,
     first_load_logged: bool,
+    /// The latest bookmarks from the service worker; `None` until the database is open (or if it
+    /// never opens), and then there is no star.
+    bookmarks: Option<Snapshot>,
 }
 
 impl Dispatcher {
@@ -136,6 +141,7 @@ impl Dispatcher {
             started,
             first_view_logged: false,
             first_load_logged: false,
+            bookmarks: None,
         };
         dispatcher.effects.push(Effect::SyncAddress { force: true });
         dispatcher.sync_window_title();
@@ -382,6 +388,23 @@ impl Dispatcher {
         self.apply_policy(&decisions);
     }
 
+    /// New bookmarks from the service worker.
+    pub fn set_bookmarks(&mut self, snapshot: Snapshot) {
+        self.bookmarks = Some(snapshot);
+    }
+
+    pub fn bookmarks(&self) -> Option<&Snapshot> {
+        self.bookmarks.as_ref()
+    }
+
+    /// The star: whether the active page is bookmarked, or `None` when it can't be (Drift's own
+    /// pages, `about:blank`…) or bookmarks are unavailable.
+    pub fn active_bookmarked(&self) -> Option<bool> {
+        let bookmarks = self.bookmarks.as_ref()?;
+        let url = history_url(&self.tabs.active()?.url)?;
+        Some(bookmarks.urls.contains(&url))
+    }
+
     /// How many tabs are asleep or discarded (the "N sleeping" pill).
     pub fn resting_tabs(&self) -> usize {
         self.tabs
@@ -447,6 +470,15 @@ impl Dispatcher {
                     None => self.open_tab(HISTORY_URL.to_owned()),
                 }
             }
+            Command::ToggleBookmark => self.toggle_bookmark(),
+            Command::OpenBookmark { url, new_tab } => self.open_bookmark(url, new_tab),
+            Command::DeleteBookmark(id) => {
+                self.effects
+                    .push(Effect::Service(Job::Bookmarks(BookmarkWrite::Delete {
+                        ids: vec![id],
+                    })))
+            }
+            Command::ToggleBookmarkBar => self.effects.push(Effect::ToggleBookmarkBar),
             Command::CloseTab(id) => self.close_tab(id),
             Command::CloseActiveTab => {
                 if let Some(id) = active {
@@ -891,6 +923,44 @@ impl Dispatcher {
     }
 
     // ---- History -------------------------------------------------------------------------
+
+    fn toggle_bookmark(&mut self) {
+        let (Some(bookmarked), Some(tab)) = (self.active_bookmarked(), self.tabs.active()) else {
+            return;
+        };
+        let Some(url) = history_url(&tab.url) else {
+            return;
+        };
+        let write = if bookmarked {
+            BookmarkWrite::RemoveUrl { url }
+        } else {
+            BookmarkWrite::Add {
+                parent: bookmarks::BAR,
+                title: tab.title.clone(),
+                url,
+            }
+        };
+        self.effects.push(Effect::Service(Job::Bookmarks(write)));
+    }
+
+    fn open_bookmark(&mut self, url: String, new_tab: bool) {
+        // Bookmarks only hold web and file addresses; anything else didn't come from them.
+        if history::recordable_url(&url).is_none() {
+            return;
+        }
+        let id = match self.tabs.active_id() {
+            Some(active) if !new_tab => {
+                self.set_next_visit(active, VisitSource::Link);
+                self.load(active, url);
+                return;
+            }
+            Some(active) => self.tabs.open_after(active, url),
+            None => self.tabs.open(url),
+        };
+        self.set_next_visit(id, VisitSource::Link);
+        info!(tab = ?id, tabs = self.tabs.len(), "tab opened from a bookmark");
+        self.activate_tab(id);
+    }
 
     fn set_next_visit(&mut self, id: TabId, source: VisitSource) {
         if let Some(tab) = self.tabs.get_mut(id) {
@@ -1969,6 +2039,57 @@ mod tests {
         start(&mut d, 1, 2, "https://other.test/");
         title(&mut d, 1, "Other");
         assert_eq!(history_writes(&mut d), vec![]);
+    }
+
+    // ---- Bookmarks -------------------------------------------------------------------------
+
+    fn snapshot(urls: &[&str]) -> Snapshot {
+        Snapshot {
+            urls: urls.iter().map(|u| (*u).to_owned()).collect(),
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn no_star_until_bookmarks_arrive_or_on_drift_pages() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, "https://a.test/");
+        d.take_effects();
+        assert_eq!(d.active_bookmarked(), None);
+        d.execute(Command::ToggleBookmark);
+        assert_eq!(jobs(&mut d), vec![]);
+
+        d.set_bookmarks(snapshot(&[]));
+        assert_eq!(d.active_bookmarked(), Some(false));
+        d.execute(Command::OpenHistory);
+        assert_eq!(d.active_bookmarked(), None, "Drift's own page");
+    }
+
+    #[test]
+    fn star_adds_to_the_bar_and_removes_when_bookmarked() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, "https://me:pw@a.test/x");
+        title(&mut d, 1, "A");
+        d.set_bookmarks(snapshot(&[]));
+        d.take_effects();
+        d.execute(Command::ToggleBookmark);
+        assert_eq!(
+            jobs(&mut d),
+            vec![Job::Bookmarks(BookmarkWrite::Add {
+                parent: bookmarks::BAR,
+                title: "A".into(),
+                url: "https://a.test/x".into(),
+            })]
+        );
+        d.set_bookmarks(snapshot(&["https://a.test/x"]));
+        assert_eq!(d.active_bookmarked(), Some(true));
+        d.execute(Command::ToggleBookmark);
+        assert_eq!(
+            jobs(&mut d),
+            vec![Job::Bookmarks(BookmarkWrite::RemoveUrl {
+                url: "https://a.test/x".into(),
+            })]
+        );
     }
 
     // ---- History page ----------------------------------------------------------------------

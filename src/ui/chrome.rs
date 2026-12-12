@@ -1,6 +1,7 @@
 //! The whole chrome layout in DIPs — title bar, toolbar and page card — and hit testing over it.
 
 use super::{
+    bookmark_bar::{self, BarLayout},
     tab_strip::{self, StripLayout},
     theme::size,
     toolbar::{self, ToolbarLayout},
@@ -22,6 +23,14 @@ pub enum ChromeHit {
     Reload,
     Menu,
     Address,
+    /// The star in the address pill.
+    Star,
+    /// A bookmark on the bar, by index in the bar folder.
+    BarItem(usize),
+    /// » on the bar: the bookmarks that don't fit.
+    BarOverflow,
+    /// "Other bookmarks" on the bar.
+    BarOther,
 }
 
 #[derive(Debug, PartialEq)]
@@ -32,6 +41,10 @@ pub struct ChromeLayout {
     pub page: RectF,
     /// In full screen the page fills the window and there is no chrome.
     pub fullscreen: bool,
+    /// The active page can be bookmarked, so the star is shown.
+    pub star: bool,
+    /// The bookmarks bar, when shown (never in full screen).
+    pub bar: Option<BarLayout>,
 }
 
 pub struct ChromeInput<'a> {
@@ -46,19 +59,41 @@ pub struct ChromeInput<'a> {
     pub fullscreen: bool,
     /// Sleeping or discarded tabs (shows the memory pill).
     pub resting: usize,
+    /// Show the star (the active page can be bookmarked).
+    pub star: bool,
+    /// Show the bookmarks bar.
+    pub bar: Option<BarInput<'a>>,
+}
+
+/// The bookmarks bar's chips, measured by the caller ([`bookmark_bar::chip_width`]).
+#[derive(Clone, Copy, Debug)]
+pub struct BarInput<'a> {
+    pub chips: &'a [f32],
+    /// The "Other bookmarks" chip, if it has anything in it.
+    pub other: Option<f32>,
 }
 
 pub fn layout(input: &ChromeInput) -> ChromeLayout {
     let (w, h) = (input.width.max(0.0), input.height.max(0.0));
+    let bar = input
+        .bar
+        .filter(|_| !input.fullscreen)
+        .map(|b| bookmark_bar::layout(w, size::CHROME, b.chips, b.other));
+    let top = size::CHROME
+        + if bar.is_some() {
+            size::BOOKMARK_BAR
+        } else {
+            0.0
+        };
     let page = if input.fullscreen {
         RectF::new(0.0, 0.0, w, h)
     } else {
         let inset = size::PAGE_INSET;
         RectF::new(
             inset,
-            size::CHROME.min(h),
+            top.min(h),
             (w - 2.0 * inset).max(0.0),
-            (h - size::CHROME - inset).max(0.0),
+            (h - top - inset).max(0.0),
         )
     };
     ChromeLayout {
@@ -66,6 +101,8 @@ pub fn layout(input: &ChromeInput) -> ChromeLayout {
         toolbar: toolbar::layout(w, input.resting > 0),
         page,
         fullscreen: input.fullscreen,
+        star: input.star,
+        bar,
     }
 }
 
@@ -79,9 +116,12 @@ impl ChromeLayout {
             return self.strip.hit(x, y);
         }
         if y >= size::CHROME {
-            return None;
+            return self.bar.as_ref().and_then(|bar| bar_hit(bar, x, y));
         }
         let t = &self.toolbar;
+        if self.star && t.star.contains(x, y) {
+            return Some(ChromeHit::Star);
+        }
         [
             (t.back, ChromeHit::Back),
             (t.forward, ChromeHit::Forward),
@@ -93,10 +133,26 @@ impl ChromeLayout {
         .find_map(|(r, hit)| r.contains(x, y).then_some(hit))
     }
 
-    /// Height of the band the chrome paints into (title bar, toolbar, progress bar).
+    /// Height of the band the chrome paints into (title bar, toolbar, bookmarks bar, progress
+    /// bar).
     pub fn chrome_height(&self) -> f32 {
-        if self.fullscreen { 0.0 } else { size::CHROME }
+        if self.fullscreen { 0.0 } else { self.page.y }
     }
+}
+
+fn bar_hit(bar: &BarLayout, x: f32, y: f32) -> Option<ChromeHit> {
+    if !bar.row.contains(x, y) {
+        return None;
+    }
+    if let Some(slot) = bar.items.iter().find(|s| s.rect.contains(x, y)) {
+        return Some(ChromeHit::BarItem(slot.index));
+    }
+    if bar.overflow.is_some_and(|r| r.contains(x, y)) {
+        return Some(ChromeHit::BarOverflow);
+    }
+    bar.other
+        .filter(|s| s.rect.contains(x, y))
+        .map(|_| ChromeHit::BarOther)
 }
 
 #[cfg(test)]
@@ -113,6 +169,8 @@ mod tests {
             scroll: 0,
             fullscreen,
             resting: 0,
+            star: true,
+            bar: None,
         }
     }
 
@@ -139,12 +197,47 @@ mod tests {
         assert_eq!(l.hit(100.0, 60.0), Some(ChromeHit::Reload));
         assert_eq!(l.hit(1260.0, 60.0), Some(ChromeHit::Menu));
         assert_eq!(l.hit(640.0, 68.0), Some(ChromeHit::Address));
+        // The star at the pill's right end (pill 260…1020).
+        assert_eq!(l.hit(1000.0, 68.0), Some(ChromeHit::Star));
+        let no_star = layout(&ChromeInput {
+            star: false,
+            ..input(false)
+        });
+        assert_eq!(no_star.hit(1000.0, 68.0), Some(ChromeHit::Address));
         // Between the reload button and the pill.
         assert_eq!(l.hit(200.0, 68.0), None);
         // Title bar hits come from the tab strip.
         assert_eq!(l.hit(100.0, 20.0), Some(ChromeHit::Tab(TabId(1))));
         // The page itself is not chrome.
         assert_eq!(l.hit(640.0, 400.0), None);
+    }
+
+    #[test]
+    fn bookmarks_bar_pushes_the_page_down_and_hits_its_chips() {
+        let chips = [100.0, 100.0];
+        let l = layout(&ChromeInput {
+            bar: Some(BarInput {
+                chips: &chips,
+                other: Some(120.0),
+            }),
+            ..input(false)
+        });
+        assert_eq!(l.page.y, 124.0);
+        assert_eq!(l.chrome_height(), 124.0);
+        assert_eq!(l.hit(50.0, 108.0), Some(ChromeHit::BarItem(0)));
+        assert_eq!(l.hit(150.0, 108.0), Some(ChromeHit::BarItem(1)));
+        assert_eq!(l.hit(1200.0, 108.0), Some(ChromeHit::BarOther));
+        assert_eq!(l.hit(600.0, 108.0), None);
+        assert_eq!(l.hit(50.0, 130.0), None, "the page");
+        // Hidden in full screen.
+        let full = layout(&ChromeInput {
+            bar: Some(BarInput {
+                chips: &chips,
+                other: None,
+            }),
+            ..input(true)
+        });
+        assert!(full.bar.is_none());
     }
 
     #[test]

@@ -44,5 +44,16 @@ pub enum Command {
     OpenMenu,
     /// Shows `drift://history`: switches to a tab already showing it, else opens one (Ctrl+H).
     OpenHistory,
+    /// The star (Ctrl+D): bookmarks the active page on the bookmarks bar, or removes it if it
+    /// is bookmarked anywhere.
+    ToggleBookmark,
+    /// Opens a bookmark from the bar or its menus, in the active tab or a new one next to it.
+    OpenBookmark {
+        url: String,
+        new_tab: bool,
+    },
+    DeleteBookmark(i64),
+    /// Shows or hides the bookmarks bar (Ctrl+Shift+B).
+    ToggleBookmarkBar,
     Quit,
 }

@@ -98,13 +98,15 @@ Fallback for Windows 10: Segoe UI.
 | `size.toolbar.button` | 36 × 36, glyph 16 |
 | `size.tab` | height 32 · width min 72 / ideal 220 · pinned 40 |
 | `size.address` | height 36, max width 760, centered |
+| `size.bookmark-bar` | row 32 under the toolbar · items 28 high, radius 10, title max 150 · star button 28 round |
 | `radius.tab` | 10 |
 | `radius.button` | 10 |
 | `radius.address` | 18 (full pill) |
 | `radius.page` | 12 |
 | `radius.flyout` | 12 |
 
-Total chrome height: **92 dip** (title/tabs 44 + toolbar 48) plus the 8 dip page inset.
+Total chrome height: **92 dip** (title/tabs 44 + toolbar 48) plus the 8 dip page inset; 124 dip with the
+bookmarks bar.
 
 ## 5. Motion
 

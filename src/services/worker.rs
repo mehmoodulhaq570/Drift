@@ -24,8 +24,14 @@ use tracing::{error, info, warn};
 
 use crate::{
     models::{TabId, url_host},
-    services::history::{self, Candidate, HistoryPage, HistoryQuery, HistoryWrite},
-    storage::db,
+    services::{
+        bookmarks::{self, BookmarkWrite, Snapshot},
+        history::{self, Candidate, HistoryPage, HistoryQuery, HistoryWrite},
+    },
+    storage::{
+        db,
+        settings::{self, Settings},
+    },
 };
 
 /// A job slower than this is logged: address bar suggestions (step 3) must answer within it.
@@ -57,6 +63,13 @@ pub enum Job {
         generation: u64,
         text: String,
     },
+    /// Answered with the new [`Reply::Bookmarks`] snapshot.
+    Bookmarks(BookmarkWrite),
+    /// Writes `settings.toml` (a setting changed in the UI). Runs even without a database.
+    SaveSettings {
+        path: PathBuf,
+        settings: Box<Settings>,
+    },
 }
 
 impl Job {
@@ -69,6 +82,8 @@ impl Job {
             Self::HistoryQuery { .. } => "history query",
             Self::HistoryDelete { .. } => "delete history",
             Self::Suggest { .. } => "suggest",
+            Self::Bookmarks(write) => write.name(),
+            Self::SaveSettings { .. } => "save settings",
         }
     }
 }
@@ -92,6 +107,9 @@ pub enum Reply {
         ranked: Vec<Candidate>,
         icons: Vec<(String, Vec<u8>)>,
     },
+    /// All bookmarks: sent once the database is open, and after every change to them (or to the
+    /// icon of a site on the bar).
+    Bookmarks(Box<Snapshot>),
 }
 
 type Replies = Arc<Mutex<Vec<Reply>>>;
@@ -117,6 +135,10 @@ impl ServiceWorker {
             .name("drift-services".into())
             .spawn(move || {
                 let mut conn = open(db_path);
+                if let Some(snapshot) = conn.as_ref().and_then(bookmark_snapshot) {
+                    lock(&out).push(snapshot);
+                    notify();
+                }
                 let mut next_expiry = Instant::now();
                 loop {
                     if let Some(conn) = conn.as_mut()
@@ -129,6 +151,11 @@ impl ServiceWorker {
                     match rx.recv_timeout(wait) {
                         Ok(Job::Suggest { generation, .. })
                             if generation < latest.load(Ordering::Acquire) => {}
+                        Ok(Job::SaveSettings { path, settings }) => {
+                            if let Err(e) = settings::save(&path, &settings) {
+                                warn!(error = %e, "couldn't save settings");
+                            }
+                        }
                         Ok(job) => {
                             if let Some(reply) = run(conn.as_mut(), &job) {
                                 lock(&out).push(reply);
@@ -209,6 +236,16 @@ fn open(path: PathBuf) -> Option<Connection> {
     }
 }
 
+fn bookmark_snapshot(conn: &Connection) -> Option<Reply> {
+    match bookmarks::snapshot(conn) {
+        Ok(snapshot) => Some(Reply::Bookmarks(Box::new(snapshot))),
+        Err(e) => {
+            warn!(error = %e, "couldn't read bookmarks");
+            None
+        }
+    }
+}
+
 fn expire(conn: &mut Connection) {
     let started = Instant::now();
     match history::expire(conn, unix_ms()) {
@@ -259,7 +296,7 @@ fn run(conn: Option<&mut Connection>, job: &Job) -> Option<Reply> {
 /// history rows.
 fn failed(job: &Job) -> Option<Reply> {
     match job {
-        Job::History(_) => None,
+        Job::History(_) | Job::Bookmarks(_) | Job::SaveSettings { .. } => None,
         Job::HistoryQuery { to, .. } | Job::HistoryDelete { to, .. } => Some(Reply::History {
             to: *to,
             reply: HistoryReply::Failed,
@@ -280,9 +317,25 @@ type Outcome = Result<Option<Reply>, Option<rusqlite::Error>>;
 fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
     let history = |to: &ReplyTo, reply| Some(Reply::History { to: *to, reply });
     Ok(match job {
+        Job::History(write @ HistoryWrite::Icon { host, png }) => {
+            // The bar shows these icons: a new one on a bar site needs a new snapshot.
+            let new_bar_icon =
+                !history::has_icon(conn, host, png)? && bookmarks::bar_has_host(conn, host)?;
+            history::apply(conn, write, now)?;
+            new_bar_icon
+                .then(|| bookmarks::snapshot(conn))
+                .transpose()?
+                .map(|s| Reply::Bookmarks(Box::new(s)))
+        }
         Job::History(write) => {
             history::apply(conn, write, now)?;
             None
+        }
+        // Run by the thread loop itself, database or not.
+        Job::SaveSettings { .. } => None,
+        Job::Bookmarks(write) => {
+            bookmarks::apply(conn, write, now)?;
+            Some(Reply::Bookmarks(Box::new(bookmarks::snapshot(conn)?)))
         }
         Job::HistoryQuery { to, query } => {
             history(to, HistoryReply::Page(history::query(conn, query)?))
@@ -369,17 +422,17 @@ mod tests {
             worker.send(visit(&format!("https://{}.test/", i % 5)));
         }
         worker.send(query(1));
-        let replies = loop {
-            let replies = worker.take_replies();
-            if !replies.is_empty() {
-                break replies;
-            }
+        let mut replies = Vec::new();
+        while !replies.iter().any(|r| matches!(r, Reply::History { .. })) {
+            replies.extend(worker.take_replies());
             std::thread::yield_now();
-        };
-        // The reply is queued just before `notify` runs; stopping the worker settles both.
+        }
+        // Replies are queued just before `notify` runs; stopping the worker settles both.
         drop(worker);
-        assert_eq!(notified.load(Ordering::SeqCst), 1);
-        let [reply] = replies.as_slice() else {
+        // The bookmarks snapshot sent when the database opened, then the query's answer.
+        assert_eq!(notified.load(Ordering::SeqCst), 2);
+        assert!(matches!(replies.first(), Some(Reply::Bookmarks(_))));
+        let [_, reply] = replies.as_slice() else {
             panic!("one reply expected: {replies:?}");
         };
         let Reply::History {
@@ -446,5 +499,39 @@ mod tests {
         assert_eq!(text, "git");
         assert_eq!(ranked[0].url, "https://github.com/");
         assert!(replies.len() <= 3);
+    }
+
+    #[test]
+    fn bookmark_changes_answer_with_a_new_snapshot() {
+        let dir = TempDir::new("bookmarks");
+        let worker = ServiceWorker::start(dir.0.join("drift.db"), || {});
+        worker.send(Job::Bookmarks(BookmarkWrite::Add {
+            parent: bookmarks::BAR,
+            title: "A".into(),
+            url: "https://a.test/".into(),
+        }));
+        // A new icon for a site on the bar sends the snapshot again, with the icon; the same
+        // icon again doesn't.
+        for _ in 0..2 {
+            worker.send(Job::History(HistoryWrite::Icon {
+                host: "a.test".into(),
+                png: vec![7],
+            }));
+        }
+        let mut snapshots = Vec::new();
+        while snapshots.len() < 3 {
+            snapshots.extend(worker.take_replies().into_iter().filter_map(|r| match r {
+                Reply::Bookmarks(s) => Some(s),
+                _ => None,
+            }));
+            std::thread::yield_now();
+        }
+        drop(worker);
+        assert!(
+            snapshots[0].urls.is_empty(),
+            "sent when the database opened"
+        );
+        assert!(snapshots[1].urls.contains("https://a.test/"));
+        assert_eq!(snapshots[2].icons, vec![("a.test".to_owned(), vec![7])]);
     }
 }

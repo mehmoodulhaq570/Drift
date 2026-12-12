@@ -8,6 +8,7 @@ use crate::models::{KeyChord, KeyDisposition};
 mod vk {
     pub const TAB: u32 = 0x09;
     pub const ESCAPE: u32 = 0x1B;
+    pub const B: u32 = 0x42;
     pub const PAGE_UP: u32 = 0x21;
     pub const PAGE_DOWN: u32 = 0x22;
     pub const LEFT: u32 = 0x25;
@@ -57,6 +58,8 @@ pub fn command_for(chord: KeyChord) -> Option<Command> {
         (ESCAPE, false, false, false) => Command::Stop,
         (T, true, false, false) => Command::NewTab,
         (H, true, false, false) => Command::OpenHistory,
+        (D, true, false, false) => Command::ToggleBookmark,
+        (B, true, true, false) => Command::ToggleBookmarkBar,
         (T, true, true, false) => Command::ReopenClosedTab,
         (W, true, false, false) | (F4, true, false, false) => Command::CloseActiveTab,
         (TAB, true, false, false) | (PAGE_DOWN, true, false, false) => Command::CycleTab(1),

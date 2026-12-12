@@ -1,6 +1,7 @@
 //! Application wiring: owns the window, the chrome and the native address field, feeds input and
 //! engine events to the [`Dispatcher`] and applies the [`Effect`]s it reports.
 
+mod bookmarks;
 pub mod logging;
 mod message_loop;
 mod omnibox;
@@ -53,7 +54,7 @@ use crate::{
         worker::{Reply, ServiceWorker},
     },
     storage::session,
-    storage::settings,
+    storage::settings::{self, Settings},
     tabs::{
         lifecycle::Lifecycle,
         manager::{HISTORY_URL, INTERNAL_HOST, PERFORMANCE_URL},
@@ -63,7 +64,7 @@ use crate::{
         chrome::{self, ChromeHit, ChromeInput, ChromeLayout},
         history_page, layout, new_tab_page,
         performance_page::{self, PageLoad, ReportInput},
-        renderer::{ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
+        renderer::{BarView, ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
         suggestion_popup::SuggestionPopup,
         theme,
     },
@@ -104,6 +105,12 @@ impl Menu {
     fn separator(mut self) -> Self {
         self.items.push(MenuItem::Separator);
         self
+    }
+
+    /// Registers a command for an entry built by hand (submenus); returns the entry's id.
+    fn add_command(&mut self, command: Command) -> u32 {
+        self.commands.push(command);
+        self.commands.len() as u32
     }
 
     fn command(&self, id: u32) -> Option<Command> {
@@ -188,6 +195,11 @@ pub struct App {
     omnibox: omnibox::Omnibox,
     last_session: Session,
     started: Instant,
+    /// Kept whole so a change (the bookmarks bar) can be saved.
+    settings: Settings,
+    /// Widths of the bookmarks bar's chips, measured when bookmarks arrive.
+    bar_chips: Vec<f32>,
+    other_chip: Option<f32>,
 }
 
 /// What exists before the window is shown: the engine, whose environment comes up
@@ -202,7 +214,7 @@ pub struct Startup {
 }
 
 /// The app menu (⋯).
-fn app_menu() -> Menu {
+fn app_menu(bookmark_bar: bool) -> Menu {
     Menu::default()
         .item("New tab\tCtrl+T", Command::NewTab, true)
         .item("Close tab\tCtrl+W", Command::CloseActiveTab, true)
@@ -213,6 +225,15 @@ fn app_menu() -> Menu {
         )
         .separator()
         .item("History\tCtrl+H", Command::OpenHistory, true)
+        .item(
+            if bookmark_bar {
+                "Hide bookmarks bar\tCtrl+Shift+B"
+            } else {
+                "Show bookmarks bar\tCtrl+Shift+B"
+            },
+            Command::ToggleBookmarkBar,
+            true,
+        )
         .separator()
         .item("Full screen\tF11", Command::ToggleFullscreen, true)
         .separator()
@@ -280,7 +301,8 @@ impl App {
             dark,
             mica,
         } = startup;
-        let prefs = settings::load_or_create(&paths.settings).resource_preferences;
+        let user_settings = settings::load_or_create(&paths.settings);
+        let prefs = user_settings.resource_preferences.clone();
         info!(mode = ?prefs.mode, ?prefs, "resource preferences loaded");
         step("settings");
         let restart = {
@@ -350,6 +372,9 @@ impl App {
             omnibox: omnibox::Omnibox::default(),
             last_session,
             started,
+            settings: user_settings,
+            bar_chips: Vec::new(),
+            other_chip: None,
         };
         app.apply_effects();
         Ok(app)
@@ -485,12 +510,13 @@ impl App {
             }
             Effect::ToggleFullscreen => self.queue(WindowAction::ToggleFullscreen),
             Effect::PageFullscreen(on) => self.on_page_fullscreen(on),
+            Effect::ToggleBookmarkBar => self.toggle_bookmark_bar(),
             Effect::OpenMenu => {
                 if self.fullscreen.is_none() {
                     let menu = self.chrome_layout().toolbar.menu;
                     let r = layout::to_physical(menu, self.dpi());
                     self.queue(WindowAction::Menu {
-                        menu: app_menu(),
+                        menu: app_menu(self.settings.show_bookmark_bar),
                         anchor: (r.right(), r.bottom()),
                         right_align: true,
                     });
@@ -539,6 +565,7 @@ impl App {
                     ranked,
                     icons,
                 } => self.on_suggestions(generation, &text, &ranked, &icons),
+                Reply::Bookmarks(snapshot) => self.on_bookmarks(*snapshot),
             }
         }
     }
@@ -630,6 +657,8 @@ impl App {
             scroll: self.strip_scroll,
             fullscreen: self.fullscreen.is_some(),
             resting: self.browser.resting_tabs(),
+            star: self.browser.active_bookmarked().is_some(),
+            bar: self.bar_input(),
         })
     }
 
@@ -746,9 +775,14 @@ impl App {
                 loading: active.is_some_and(|t| t.loading),
                 editing: self.editing,
                 url: active.map_or("", |t| t.display_url()),
+                bookmarked: self.browser.active_bookmarked(),
             },
             progress: self.progress(Instant::now()),
             resting: self.browser.resting_tabs(),
+            bar: self.browser.bookmarks().map(|s| BarView {
+                bar: &s.bar,
+                other: &s.other,
+            }),
         };
         if let Err(e) = self.chrome.paint(&layout, &state) {
             warn!(error = %e, "chrome paint failed");
@@ -941,8 +975,12 @@ impl App {
     }
 
     pub fn on_middle_up(&mut self, x: i32, y: i32) {
-        if let Some(ChromeHit::Tab(id) | ChromeHit::TabClose(id)) = self.chrome_hit(x, y) {
-            self.execute(Command::CloseTab(id));
+        match self.chrome_hit(x, y) {
+            Some(ChromeHit::Tab(id) | ChromeHit::TabClose(id)) => {
+                self.execute(Command::CloseTab(id));
+            }
+            Some(hit) => self.bar_middle_click(hit),
+            None => {}
         }
     }
 
@@ -981,6 +1019,7 @@ impl App {
         match hit {
             ChromeHit::Back => active.is_some_and(|t| t.can_go_back),
             ChromeHit::Forward => active.is_some_and(|t| t.can_go_forward),
+            ChromeHit::Star => self.browser.active_bookmarked().is_some(),
             _ => true,
         }
     }
@@ -998,8 +1037,13 @@ impl App {
                 bypass_cache: false,
             },
             ChromeHit::Menu => Command::OpenMenu,
+            ChromeHit::Star => Command::ToggleBookmark,
             ChromeHit::Address => {
                 self.start_editing();
+                return;
+            }
+            ChromeHit::BarItem(_) | ChromeHit::BarOverflow | ChromeHit::BarOther => {
+                self.activate_bar(hit);
                 return;
             }
             ChromeHit::Tab(_) | ChromeHit::Caption(_) => return,
@@ -1016,6 +1060,7 @@ impl App {
             ChromeHit::Forward,
             ChromeHit::Reload,
             ChromeHit::Address,
+            ChromeHit::Star,
             ChromeHit::Menu,
         ]
         .into_iter()
@@ -1143,7 +1188,9 @@ impl App {
                 anchor: (x, y),
                 right_align: false,
             });
+            return;
         }
+        self.bar_context_menu(x, y);
     }
 
     fn tab_menu(&self, id: TabId) -> Option<Menu> {

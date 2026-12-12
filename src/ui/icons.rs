@@ -28,6 +28,13 @@ pub enum Icon {
     Moon,
     Speaker,
     SpeakerMuted,
+    /// Bookmark this page (outline) / bookmarked (filled).
+    Star,
+    StarFilled,
+    /// A bookmark folder.
+    Folder,
+    /// » : more bookmarks than fit on the bar.
+    Overflow,
 }
 
 impl Icon {
@@ -36,6 +43,8 @@ impl Icon {
         match self {
             Self::Minimize | Self::Maximize | Self::Restore | Self::CaptionClose => (10.0, 1.0),
             Self::Close => (16.0, 1.8),
+            // The mockup's star uses a lighter stroke: at 1.6 its points look blunt.
+            Self::Star | Self::StarFilled => (16.0, 1.3),
             _ => (16.0, 1.6),
         }
     }
@@ -153,6 +162,37 @@ impl Icon {
                 Line(10.0, 10.0),
                 Move(10.0, 0.0),
                 Line(0.0, 10.0),
+            ],
+            // From the mockup: M8 2.2l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.4l-3.6 1.9.7-4L2.2 6.5l4-.6z
+            Self::Star | Self::StarFilled => vec![
+                Move(8.0, 2.2),
+                Line(9.8, 5.9),
+                Line(13.8, 6.5),
+                Line(10.9, 9.3),
+                Line(11.6, 13.3),
+                Line(8.0, 11.4),
+                Line(4.4, 13.3),
+                Line(5.1, 9.3),
+                Line(2.2, 6.5),
+                Line(6.2, 5.9),
+                Close,
+            ],
+            Self::Folder => vec![
+                Move(2.0, 4.0),
+                Line(6.2, 4.0),
+                Line(7.7, 5.5),
+                Line(14.0, 5.5),
+                Line(14.0, 12.5),
+                Line(2.0, 12.5),
+                Close,
+            ],
+            Self::Overflow => vec![
+                Move(4.0, 4.5),
+                Line(7.5, 8.0),
+                Line(4.0, 11.5),
+                Move(8.5, 4.5),
+                Line(12.0, 8.0),
+                Line(8.5, 11.5),
             ],
             // From the mockup: M12.5 10.5 A5.5 5.5 0 0 1 5.5 3.5 a5.5 5.5 0 1 0 7 7 z
             Self::Moon => vec![
@@ -280,6 +320,10 @@ pub fn draw(f: &Frame, icon: Icon, r: RectF, color: Color) {
         f.fill_path(&place(&icon.strokes(), r, scale), color);
         return;
     }
+    if icon == Icon::StarFilled {
+        // Filled and stroked, so it is exactly as big as the outline star.
+        f.fill_path(&place(&icon.strokes(), r, scale), color);
+    }
     f.stroke_path(&place(&icon.strokes(), r, scale), stroke * scale, color);
 }
 
@@ -306,6 +350,10 @@ mod tests {
             Icon::Moon,
             Icon::Speaker,
             Icon::SpeakerMuted,
+            Icon::Star,
+            Icon::StarFilled,
+            Icon::Folder,
+            Icon::Overflow,
         ] {
             let (grid, _) = icon.grid();
             let ops = icon.strokes();

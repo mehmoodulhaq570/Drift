@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Bookmarks. The star at the right end of the address bar (or Ctrl+D) adds the page to the bookmarks bar;
+  clicking the filled star removes it.
+- Bookmarks bar under the toolbar, shown by default; Ctrl+Shift+B or the ⋯ menu hides it, and the choice is
+  saved as `show_bookmark_bar` in `settings.toml`. Click a bookmark to open it, Ctrl+click or middle-click
+  to open it in a new tab. Folders, "Other bookmarks" and » (bookmarks that don't fit) open menus.
+  Right-click a bookmark to open it in a new tab or delete it.
+- Sites on the bookmarks bar keep their icons after 90 days without a visit.
 - Address bar suggestions while typing: what Enter will do (open or search), pages from history and open
   tabs ("Switch to tab"). Sites you typed before or visit often complete inline. Up/Down choose a row,
   Esc closes the list. Ranking and timing: [ADR 0010](docs/adr/0010-address-bar-suggestions.md).

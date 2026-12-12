@@ -11,14 +11,27 @@ use tracing::{info, warn};
 
 use crate::models::ResourcePreferences;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Plain values come before the tables: TOML can't put them after one.
+    pub show_bookmark_bar: bool,
     pub resource_preferences: ResourcePreferences,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            show_bookmark_bar: true,
+            resource_preferences: ResourcePreferences::default(),
+        }
+    }
+}
+
 const HEADER: &str = "\
-# Drift settings. Edit while Drift is closed.
+# Drift settings. Edit while Drift is closed: Drift writes this file when a setting changes.
+#
+# show_bookmark_bar = true | false   (Ctrl+Shift+B)
 #
 # [resource_preferences]
 # mode = \"performance\" | \"balanced\" (default) | \"memory_saver\"
@@ -86,6 +99,7 @@ mod tests {
         let s = parse("").unwrap();
         assert_eq!(s, Settings::default());
         assert_eq!(s.resource_preferences.mode, ResourceMode::Balanced);
+        assert!(s.show_bookmark_bar);
     }
 
     #[test]
@@ -134,6 +148,7 @@ mod tests {
         let path = dir.join("settings.toml");
         let mut s = Settings::default();
         s.resource_preferences.mode = ResourceMode::Performance;
+        s.show_bookmark_bar = false;
         save(&path, &s).unwrap();
         assert_eq!(load_or_create(&path), s);
         let text = std::fs::read_to_string(&path).unwrap();

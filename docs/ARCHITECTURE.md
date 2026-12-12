@@ -623,9 +623,10 @@ All services run on the service worker thread (§5) and expose a typed request/r
 ### 12.2 SQLite schema (initial)
 
 Each feature adds its tables in its own migration; history (`urls`, `visits`) is `0001_history.sql`, site icons for
-the history page (`favicons`: host, PNG ≤ 16 KB, last seen) are `0002_favicons.sql`. History and icons are kept
-90 days.
-The tables for bookmarks, downloads and permissions below are the plan until their migrations land.
+the history page (`favicons`: host, PNG ≤ 16 KB, last seen) are `0002_favicons.sql`, bookmarks are
+`0003_bookmarks.sql` (two fixed roots: 1 = bookmarks bar, 2 = other bookmarks; positions 0..n per folder).
+History and icons are kept 90 days, except icons of bookmarked sites.
+The tables for downloads and permissions below are the plan until their migrations land.
 
 ```sql
 CREATE TABLE urls (

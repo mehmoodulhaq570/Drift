@@ -2,6 +2,7 @@
 //! native address field, the new-tab page and Drift's error pages.
 
 pub mod address_bar;
+pub mod bookmark_bar;
 pub mod chrome;
 pub mod history_page;
 pub mod icons;
