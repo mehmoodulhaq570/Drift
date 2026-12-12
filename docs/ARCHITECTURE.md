@@ -752,6 +752,23 @@ Quality gate on every change: `cargo fmt --check`, `cargo clippy --all-targets -
 - Whole process group memory; private working set as primary number, commit as secondary.
 - **No targets are set before the 0.1/0.3 baselines exist.** Targets are added to this section after baselines.
 
+### 16.3 Targets for 1.0
+
+Set from the 0.4 baseline (`docs/benchmarks/0.4.md`, 2026-12-12). Measured with `scripts/bench-full.ps1` on the same
+machine as Chrome and Edge, Normal pressure, median of 3 clean rounds. Each target leaves room for run-to-run noise.
+
+| Metric | 0.4 baseline | 1.0 target |
+|---|---|---|
+| Window responds, warm | 89 ms | ≤ 150 ms |
+| First page painted, warm | 620 ms (Chrome 664, Edge 813) | no slower than Chrome or Edge |
+| RAM, all 10 tabs running | 1827 MB (Edge 1840) | ≤ Edge + 5 % |
+| RAM after 180 s idle | 33 % below Edge | ≥ 25 % below Edge |
+| RAM after 660 s idle (tabs asleep) | 73 % below Edge | ≥ 60 % below Edge |
+| Commit, all phases | −3 to +2 % vs. Edge | ≤ Edge + 5 % |
+| Idle CPU, 180 s idle | 26 % of a core (Edge 28) | not above Edge's median |
+| Monitor cost | 0.012 % of a core (Normal), 0.09 % (30 tabs, under pressure) | < 0.1 % of a core |
+| `drift.exe` size | 1.8 MB | < 5 MB |
+
 ---
 
 ## 17. Build, tooling & distribution
@@ -893,11 +910,11 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 - Profiling pass on startup and tab switching.
 
 **Acceptance criteria**
-- [ ] Policy unit tests with synthetic snapshots cover all three levels and hysteresis.
-- [ ] Stress test (open site set ×3 on an 8 GB machine or with a memory-hog tool): Drift moves through Optimize → Protect and back to Normal without crashing or discarding the active tab.
-- [ ] Monitor overhead < 0.1 % CPU average.
-- [ ] Full benchmark (§16) vs. Chrome and Edge published in `docs/benchmarks/0.4.md`.
-- [ ] Targets for 1.0 set in §16 based on these baselines.
+- [x] Policy unit tests with synthetic snapshots cover all three levels and hysteresis.
+- [x] Stress test (open site set ×3 on an 8 GB machine or with a memory-hog tool): Drift moves through Optimize → Protect and back to Normal without crashing or discarding the active tab.
+- [x] Monitor overhead < 0.1 % CPU average.
+- [x] Full benchmark (§16) vs. Chrome and Edge published in `docs/benchmarks/0.4.md`.
+- [x] Targets for 1.0 set in §16 based on these baselines.
 
 ---
 

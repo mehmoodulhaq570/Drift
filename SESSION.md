@@ -1,41 +1,28 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-11-18 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
-> · **Current milestone:** MVP 0.4 — steps 1, 2, 4, 5 done and both load bugs handled; next: the benchmark run (step 6)
+> **Last updated:** 2026-12-12 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
+> · **Current milestone:** MVP 0.4 — all acceptance criteria met; merge into `main` pending the owner's go
 
 ## Start here (next session)
 
-**Run the benchmark** (step 6, about **75 min**) — agreed plan with the owner (2026-11-18):
+**0.4 is complete on branch `0.4`; waiting for the owner's go to merge.** Next steps:
 
-1. Release build (`cargo build --release`), then a ~5 min quick check with the owner present:
-   `pwsh scripts/bench-full.ps1 -SkipStartup -Rounds 1 -TabLoad 2 -Settle 5 -Idle 30 -LongIdle 50 -CpuWindow 10`.
-2. Laptop plugged in, Best performance power mode, sleep/screen-off off, Windows Update and OneDrive paused,
-   Chrome and Edge fully closed (tray too).
-3. Reboot, wait ~5 min, `pwsh scripts/bench-full.ps1`, leave the PC alone (overnight or while away). The first
-   Drift launch doubles as the true cold-start measurement. Fallback: 3 sittings of `-Rounds 1` (noisier, say so).
-4. Check Drift's log for "page still loading after its protection ran out" and flag those tabs' numbers.
-5. → `docs/benchmarks/0.4.md`, 1.0 targets in §16, tick ARCHITECTURE.md §18 for 0.4, merge `0.4` into `main`,
-   tag `v0.4.0`.
+1. Owner reviews `docs/benchmarks/0.4.md` and the 1.0 targets in ARCHITECTURE.md §16.3.
+2. On the owner's go: commit the benchmark docs, merge `0.4` into `main`, tag `v0.4.0`, bump the version to 0.4.0,
+   move the CHANGELOG entries from [Unreleased] to 0.4.0.
+3. Start MVP 0.5 (services).
 
-Done on 2026-11-18 (branch `0.4`), both load bugs from the stress test:
-- **The 2 failed loads were Stack Overflow** (tabs 5, 15, 25 = the same site; failed in every stress run). Its
-  Cloudflare check answers 403; WebView2 reports any HTTP 4xx as a failed navigation (status Unknown), and Drift
-  replaced the page with its error page, which also killed the check. Fixed in `engine/webview2.rs`
-  (`HttpStatusCode` ≥ 400 → the server's page counts as loaded); checked live: `http_status=403`, the check
-  reloads itself, the real page loads.
-- **github.com stuck loading: not reproducible.** The case (2026-11-07) was the **homepage** `github.com/`, not the
-  benchmark's `github.com/microsoft/windows-rs`, on WebView2 156. On 157 (now), 9 homepage/windows-rs loads sent
-  to the background 1–3 s into the load all finished in 2–6 s; every windows-rs load in all stress logs finished.
-  The 30 s cap stays; Drift now logs a warning when a load outlasts it, so a repeat shows up in the benchmark log.
-
-Commit `23cacaa` has the wrong message (says benchmark script; holds the 30-tab docs) — the owner may amend it;
-nothing depends on it.
-
-Done on 2026-11-08 (branch `0.4`): stress rerun passes with 10 and 30 tabs (discard-budget fix), app icon,
-"focus view failed" warnings fixed and checked by hand (Ctrl+Tab then arrow keys / Space scroll the page;
-taskbar shows the icon). Commit `23cacaa` has the wrong message (says benchmark script; holds the 30-tab
-docs) — the owner may amend it; nothing depends on it.
+Done on 2026-12-12: **step 6 benchmark run** (`docs/benchmarks/0.4.md`). Full run 13:03–14:18, then 2 memory
+rounds rerun (14:31–15:01) because round 2 hit a network problem (offline / name not resolved in Drift's log).
+Results use 3 clean rounds per browser. Power mode was set to Best performance for the runs and set back to Best
+power efficiency afterwards. PC not rebooted first (no true cold start).
+- Window 89 ms vs. 409 / 470 (Chrome / Edge); first page painted 620 vs. 664 / 813 ms.
+- RAM, all tabs running: 1827 vs. 1951 / 1840 MB (level with Edge). After 3 min idle 1220 vs. 1885 / 1815 MB
+  (−33 % vs. Edge). After 11 min idle, tabs asleep: 466 vs. 1826 / 1724 MB (−73 %).
+- Commit in line with Edge (−3 to +2 %); idle CPU no clear difference.
+- Monitor 0.6 ms per reading, every 5 s at Normal ≈ 0.012 % of a core.
+- Slow loads: Stack Overflow ~35 s (Cloudflare 403 check, then loads), The Verge 54–102 s; all finished.
 
 ## Where we are
 
@@ -46,7 +33,7 @@ docs) — the owner may amend it; nothing depends on it.
 | MVP 0.2 — Native browser UI | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.2.md`) |
 | MVP 0.3 — Tab management | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.3.md`) |
 | Resource modes (ADR 0005) | ✅ Stages 1–6 done (decisions executed since 0.3); settings UI is MVP 0.5 |
-| MVP 0.4 — Adaptive memory & performance | 🔄 **In progress** on branch `0.4` — process-group memory, budget, never-sleep list, `drift://performance`, stress test done; full benchmarks next |
+| MVP 0.4 — Adaptive memory & performance | ✅ Done on branch `0.4` (`docs/benchmarks/0.4.md`); merge into `main` pending |
 | MVP 0.5 – 1.0 | Planned |
 
 Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone branch, merged when done.
@@ -113,6 +100,9 @@ Added on branch `0.4` (not released yet):
   Found and fixed a bug: only one tab was ever discarded under High (the already-discarded tab took the per-tick
   budget every tick). Fixed, 30 tabs: 30 of 30 discarded in 29 s, Drift commit 4363 → 394 MB, GPU process
   419 → 115 MB. Monitor in release: 0.55–0.93 ms per reading — no cheaper than debug (Windows calls).
+- **0.4 vs. Chrome and Edge** (2026-12-12, `docs/benchmarks/0.4.md`, every browser's tabs brought to the front):
+  window 89 vs. 409 / 470 ms; first paint 620 vs. 664 / 813 ms; RAM all tabs running 1827 vs. 1951 / 1840 MB;
+  after 3 min idle −33 % vs. Edge; after 11 min (tabs asleep) 466 vs. 1724 MB (Edge), −73 %; commit level with Edge.
 
 ## Code map (`src/`)
 
@@ -148,8 +138,8 @@ group budget, never-sleep matching, the performance report); `cargo clippy --all
 - [x] "focus view failed" warnings (2026-11-08): not about new views; WebView2's `MoveFocus` fails with
   `E_INVALIDARG` whenever Drift's window is minimized or behind another app (100 % reproducible minimized).
   `Effect::FocusPage` now checks `platform::window::can_take_focus` first; activation focuses the page.
-- [ ] Monitor cost is close to its < 0.1 % target under pressure with many tabs (release, 30 tabs: 0.93 ms per
-  reading ≈ 0.09 % of a core at 1 s); idle cost at Normal comes with the step 6 run.
+- [x] Monitor cost under its < 0.1 % target: 0.012 % of a core at Normal (2026-12-12), 0.09 % under pressure
+  with 30 tabs.
 - [ ] `drift://performance` shows tabs but not yet the never-sleep list itself or a way to edit it (MVP 0.5).
 
 ## What to do next — MVP 0.4: Adaptive memory & performance
@@ -178,7 +168,7 @@ Goal: Drift adapts to the machine and proves it with numbers. Acceptance criteri
    back to Normal. Rerun 2026-11-08 (release, `docs/benchmarks/stress-2026-11-08.md`): the full
    Normal → Elevated → High → Normal cycle passes with 10 and with 30 tabs, after fixing the discard-budget bug
    it exposed (`has_view` in `TabResourceInfo`).
-6. ⏸️ **Benchmarks — script ready, run postponed by the owner again (2026-11-08: too long).** Full §16 run vs.
+6. ✅ **Benchmarks — done 2026-12-12** (`docs/benchmarks/0.4.md`, 1.0 targets in ARCHITECTURE.md §16.3). History: Full §16 run vs.
    Chrome and Edge → `docs/benchmarks/0.4.md`; set the 1.0 targets in §16. `scripts/bench-full.ps1` now has
    everything (checked with a 5-min quick run):
    - every browser brings each tab to the front for 8 s (Chrome/Edge through DevTools ports 9333/9334);
