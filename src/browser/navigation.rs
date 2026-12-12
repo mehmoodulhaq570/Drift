@@ -7,15 +7,22 @@ use crate::tabs::manager::internal_page_url;
 /// A search provider with a `{query}` placeholder in its URL template.
 #[derive(Clone, Copy, Debug)]
 pub struct SearchEngine {
+    name: &'static str,
     template: &'static str,
 }
 
 impl SearchEngine {
     pub const GOOGLE: Self = Self {
+        name: "Google",
         template: "https://www.google.com/search?q={query}",
     };
 
     /// The URL template, with `{query}` where the encoded query goes.
+    /// For "Search Google".
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
     pub fn template(&self) -> &'static str {
         self.template
     }

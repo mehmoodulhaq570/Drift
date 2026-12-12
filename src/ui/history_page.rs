@@ -6,10 +6,7 @@ use std::{io, path::Path};
 use serde_json::{Map, Value, json};
 
 use super::new_tab_page::write_if_changed;
-use crate::{
-    models::url_host,
-    services::worker::{HistoryReply, Reply},
-};
+use crate::{models::url_host, services::worker::HistoryReply};
 
 const PAGE: &str = include_str!("../../assets/pages/history.html");
 pub const FILE_NAME: &str = "history.html";
@@ -19,10 +16,9 @@ pub fn install(folder: &Path) -> io::Result<()> {
     write_if_changed(folder, FILE_NAME, PAGE)
 }
 
-/// The message for the page that sent the request `reply` answers.
-pub fn reply_json(reply: &Reply) -> String {
-    let id = reply.to.request;
-    let value = match &reply.reply {
+/// The message for the page that sent request `id`, which `reply` answers.
+pub fn reply_json(id: u64, reply: &HistoryReply) -> String {
+    let value = match reply {
         HistoryReply::Page(page) => {
             let visits: Vec<Value> = page
                 .visits
@@ -78,22 +74,10 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        models::TabId,
-        services::{
-            history::{HistoryPage, VisitRow},
-            worker::ReplyTo,
-        },
-    };
+    use crate::services::history::{HistoryPage, VisitRow};
 
-    fn reply(reply: HistoryReply) -> Reply {
-        Reply {
-            to: ReplyTo {
-                tab: TabId(1),
-                request: 9,
-            },
-            reply,
-        }
+    fn reply(reply: HistoryReply) -> String {
+        reply_json(9, &reply)
     }
 
     #[test]
@@ -123,8 +107,7 @@ mod tests {
             icons: vec![("www.example.com".into(), b"foo".to_vec())],
             more: true,
         };
-        let value: Value =
-            serde_json::from_str(&reply_json(&reply(HistoryReply::Page(page)))).unwrap();
+        let value: Value = serde_json::from_str(&reply(HistoryReply::Page(page))).unwrap();
         assert_eq!(value["type"], "results");
         assert_eq!(value["id"], 9);
         assert_eq!(value["more"], true);
@@ -138,11 +121,9 @@ mod tests {
 
     #[test]
     fn deletes_and_failures_are_reported() {
-        let deleted: Value =
-            serde_json::from_str(&reply_json(&reply(HistoryReply::Deleted(2)))).unwrap();
+        let deleted: Value = serde_json::from_str(&(reply(HistoryReply::Deleted(2)))).unwrap();
         assert_eq!(deleted, json!({ "type": "deleted", "id": 9, "count": 2 }));
-        let failed: Value =
-            serde_json::from_str(&reply_json(&reply(HistoryReply::Failed))).unwrap();
+        let failed: Value = serde_json::from_str(&(reply(HistoryReply::Failed))).unwrap();
         assert_eq!(failed, json!({ "type": "failed", "id": 9 }));
     }
 }

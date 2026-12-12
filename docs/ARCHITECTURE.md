@@ -943,6 +943,7 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 
 **Acceptance criteria**
 - [ ] 10 000 history entries: suggestion latency < 50 ms p95, UI thread never blocked > 16 ms by services.
+  Latency met 2026-12-12 (p95 15.4 ms keystroke → dropdown, ADR 0010); UI-thread blocking not measured yet.
 - [ ] Permission decisions persist and can be revoked from settings and site info.
 - [ ] Clearing data actually removes cookies/cache (verified on a test site).
 - [ ] InPrivate window leaves no history, cookies or cache on disk after close.

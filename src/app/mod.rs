@@ -3,6 +3,7 @@
 
 pub mod logging;
 mod message_loop;
+mod omnibox;
 
 use std::{
     rc::Rc,
@@ -47,7 +48,10 @@ use crate::{
         paths::DriftPaths,
         window::{CaptionButton, FrameHit, MenuItem, Restore},
     },
-    services::{session_writer::SessionWriter, worker::ServiceWorker},
+    services::{
+        session_writer::SessionWriter,
+        worker::{Reply, ServiceWorker},
+    },
     storage::session,
     storage::settings,
     tabs::{
@@ -60,6 +64,7 @@ use crate::{
         history_page, layout, new_tab_page,
         performance_page::{self, PageLoad, ReportInput},
         renderer::{ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
+        suggestion_popup::SuggestionPopup,
         theme,
     },
 };
@@ -178,6 +183,9 @@ pub struct App {
     session_writer: SessionWriter,
     /// Owns `drift.db`; history is written there, never on the UI thread.
     services: ServiceWorker,
+    /// The address bar dropdown and what's being typed (ADR 0010).
+    popup: SuggestionPopup,
+    omnibox: omnibox::Omnibox,
     last_session: Session,
     started: Instant,
 }
@@ -303,6 +311,11 @@ impl App {
         step("renderer");
         let address_bar =
             AddressBar::create(hwnd, platform::window::dpi(hwnd), theme::palette(dark))?;
+        let popup = SuggestionPopup::new(platform::window::create_popup(
+            hwnd,
+            windows::core::w!("DriftSuggestions"),
+            Some(message_loop::popup_proc),
+        )?)?;
         step("address bar");
         let mut app = Self {
             hwnd,
@@ -333,6 +346,8 @@ impl App {
             policy_paused: message_loop::dev_commands(),
             session_writer,
             services,
+            popup,
+            omnibox: omnibox::Omnibox::default(),
             last_session,
             started,
         };
@@ -509,11 +524,21 @@ impl App {
     /// still shows it (the engine checks the page's URL; a sleeping tab gets nothing).
     pub fn drain_service_replies(&mut self) {
         for reply in self.services.take_replies() {
-            let json = history_page::reply_json(&reply);
-            match self.browser.post_json(reply.to.tab, HISTORY_URL, &json) {
-                Ok(true) => {}
-                Ok(false) => debug!(tab = ?reply.to.tab, "history reply dropped: page left"),
-                Err(e) => debug!(tab = ?reply.to.tab, error = %e, "history reply dropped"),
+            match reply {
+                Reply::History { to, reply } => {
+                    let json = history_page::reply_json(to.request, &reply);
+                    match self.browser.post_json(to.tab, HISTORY_URL, &json) {
+                        Ok(true) => {}
+                        Ok(false) => debug!(tab = ?to.tab, "history reply dropped: page left"),
+                        Err(e) => debug!(tab = ?to.tab, error = %e, "history reply dropped"),
+                    }
+                }
+                Reply::Suggestions {
+                    generation,
+                    text,
+                    ranked,
+                    icons,
+                } => self.on_suggestions(generation, &text, &ranked, &icons),
             }
         }
     }
@@ -610,6 +635,7 @@ impl App {
 
     /// `WM_SIZE`: resize the render target, the page card, the address field and the view.
     pub fn layout(&mut self) {
+        self.close_suggestions();
         self.chrome.resize();
         let chrome = self.chrome_layout();
         self.strip_scroll = chrome.strip.first;
@@ -640,9 +666,13 @@ impl App {
 
     pub fn on_moved(&mut self) {
         self.browser.parent_window_moved();
+        self.close_suggestions();
     }
 
     pub fn on_activate(&mut self, active: bool) {
+        if !active {
+            self.close_suggestions();
+        }
         if self.window_active != active {
             self.window_active = active;
             self.invalidate_chrome();
@@ -1038,6 +1068,7 @@ impl App {
         if focused != self.editing {
             self.editing = focused;
             if !focused {
+                self.close_suggestions();
                 self.address_bar.set_visible(false);
                 self.sync_address_bar(true);
             }
@@ -1186,6 +1217,11 @@ impl App {
         let in_address_bar = msg.hwnd == self.address_bar.hwnd();
         let tab = key == u32::from(VK_TAB.0) && !chord.ctrl && !chord.alt;
         if in_address_bar {
+            if let Ok(key) = u16::try_from(key)
+                && self.omnibox_key(key)
+            {
+                return true;
+            }
             if key == u32::from(VK_RETURN.0) {
                 let text = self.address_bar.text();
                 self.execute(Command::Navigate(text));

@@ -9,3 +9,4 @@ pub mod error_page;
 pub mod history_page;
 pub mod navigation;
 pub mod shortcuts;
+pub mod suggest;

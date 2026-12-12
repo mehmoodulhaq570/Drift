@@ -185,12 +185,149 @@ pub fn query(conn: &Connection, q: &HistoryQuery) -> rusqlite::Result<HistoryPag
     let more = visits.len() > limit as usize;
     visits.truncate(limit as usize);
 
-    let mut hosts: Vec<String> = visits.iter().map(|v| url_host(&v.url)).collect();
+    let icons = icons_for(conn, visits.iter().map(|v| url_host(&v.url)))?;
+    Ok(HistoryPage {
+        visits,
+        icons,
+        more,
+    })
+}
+
+// ---- Address bar suggestions ---------------------------------------------------------------
+
+/// At most this many search words are matched (the rest are ignored).
+const MAX_TERMS: usize = 8;
+/// Candidates handed to the ranking; it keeps a handful.
+const MAX_CANDIDATES: u32 = 200;
+
+/// A page that matches what's typed in the address bar, with what ranking needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub url: String,
+    pub title: String,
+    pub visit_count: i64,
+    pub typed_count: i64,
+    /// unix ms
+    pub last_visit: i64,
+}
+
+/// Pages whose address or title contains every word of `text` (case-insensitive for ASCII),
+/// pages whose site starts with the first word first, then by how often they were typed and
+/// visited. Empty `text` matches nothing.
+pub fn suggest_candidates(conn: &Connection, text: &str) -> rusqlite::Result<Vec<Candidate>> {
+    let terms: Vec<String> = text
+        .split_whitespace()
+        .take(MAX_TERMS)
+        .map(|t| format!("%{}%", escape_like(t)))
+        .collect();
+    let Some(first) = text.split_whitespace().next() else {
+        return Ok(Vec::new());
+    };
+    let mut sql =
+        String::from("SELECT url, title, visit_count, typed_count, last_visit FROM urls WHERE 1");
+    for i in 0..terms.len() {
+        // Parameters 1 and 2 are the site prefixes; terms start at 3.
+        let p = i + 3;
+        sql.push_str(&format!(
+            " AND (url LIKE ?{p} ESCAPE '\\' OR title LIKE ?{p} ESCAPE '\\')"
+        ));
+    }
+    sql.push_str(&format!(
+        " ORDER BY (url LIKE ?1 ESCAPE '\\' OR url LIKE ?2 ESCAPE '\\') DESC,
+           typed_count DESC, visit_count DESC, last_visit DESC
+         LIMIT {MAX_CANDIDATES}"
+    ));
+    let first = escape_like(first);
+    let mut params: Vec<String> =
+        vec![format!("http%://{first}%"), format!("http%://www.{first}%")];
+    params.extend(terms);
+    let mut stmt = conn.prepare_cached(&sql)?;
+    stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+        Ok(Candidate {
+            url: r.get(0)?,
+            title: r.get(1)?,
+            visit_count: r.get(2)?,
+            typed_count: r.get(3)?,
+            last_visit: r.get(4)?,
+        })
+    })?
+    .collect()
+}
+
+/// Suggestions the worker sends back: the best few, ranked.
+pub const MAX_RANKED: usize = 12;
+
+/// `url` as people type it: without the scheme and a leading `www.`.
+pub fn typed_form(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.strip_prefix("www.").unwrap_or(rest)
+}
+
+/// `candidates` that contain every word of `text` (Unicode-aware), best first, at most
+/// [`MAX_RANKED`]. How well they match (a site that starts with the first word beats a word in a
+/// title) times how often and how recently they were visited, typed visits counting extra.
+pub fn rank(candidates: Vec<Candidate>, text: &str, now: i64) -> Vec<Candidate> {
+    let lower = text.trim().to_lowercase();
+    let terms: Vec<&str> = lower.split_whitespace().collect();
+    let mut ranked: Vec<(f64, Candidate)> = candidates
+        .into_iter()
+        .filter(|c| {
+            let (url, title) = (c.url.to_lowercase(), c.title.to_lowercase());
+            terms.iter().all(|t| url.contains(t) || title.contains(t))
+        })
+        .map(|c| (score(&c, &lower, &terms, now), c))
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    ranked
+        .into_iter()
+        .take(MAX_RANKED)
+        .map(|(_, c)| c)
+        .collect()
+}
+
+/// Ranking: how the text matches × how much the page is used.
+fn score(c: &Candidate, lower: &str, terms: &[&str], now: i64) -> f64 {
+    let first = terms.first().copied().unwrap_or_default();
+    let url = typed_form(&c.url).to_lowercase();
+    let host = typed_form(&url_host(&c.url)).to_lowercase();
+    let title = c.title.to_lowercase();
+    // A site that starts with the text is what people usually mean, even if visited less.
+    let base = if url.starts_with(lower) && host.starts_with(first) {
+        4000.0
+    } else if host.starts_with(first) {
+        3000.0
+    } else if title
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| word.starts_with(first))
+    {
+        600.0
+    } else {
+        300.0
+    };
+    let uses = (c.visit_count + 3 * c.typed_count).max(0) as f64;
+    let days = (now - c.last_visit).max(0) / DAY_MS;
+    let recency = match days {
+        0..=4 => 1.0,
+        5..=14 => 0.7,
+        15..=31 => 0.5,
+        _ => 0.3,
+    };
+    // Short addresses first among equals: the site's home page before a deep link.
+    let brevity = 1.0 / (1.0 + url.len() as f64 / 200.0);
+    base * (1.0 + uses.ln_1p()) * recency * brevity
+}
+
+/// Icons for these sites, where stored.
+pub fn icons_for(
+    conn: &Connection,
+    hosts: impl IntoIterator<Item = String>,
+) -> rusqlite::Result<Vec<(String, Vec<u8>)>> {
+    let mut hosts: Vec<String> = hosts.into_iter().filter(|h| !h.is_empty()).collect();
     hosts.sort_unstable();
     hosts.dedup();
     let mut icon = conn.prepare_cached("SELECT png FROM favicons WHERE host = ?1")?;
     let mut icons = Vec::new();
-    for host in hosts.into_iter().filter(|h| !h.is_empty()) {
+    for host in hosts {
         if let Some(png) = icon
             .query_row([&host], |r| r.get::<_, Vec<u8>>(0))
             .optional()?
@@ -198,11 +335,7 @@ pub fn query(conn: &Connection, q: &HistoryQuery) -> rusqlite::Result<HistoryPag
             icons.push((host, png));
         }
     }
-    Ok(HistoryPage {
-        visits,
-        icons,
-        more,
-    })
+    Ok(icons)
 }
 
 /// Deletes these visits; pages left without visits go too, and the others' counts are
@@ -587,5 +720,85 @@ mod tests {
             params![id, now],
         )
         .unwrap();
+    }
+
+    const NOW: i64 = 1_000 * DAY_MS;
+
+    fn page(url: &str, title: &str, visits: i64, typed: i64, days_ago: i64) -> Candidate {
+        Candidate {
+            url: url.into(),
+            title: title.into(),
+            visit_count: visits,
+            typed_count: typed,
+            last_visit: NOW - days_ago * DAY_MS,
+        }
+    }
+
+    #[test]
+    fn candidates_match_every_word_and_sites_starting_with_it_come_first() {
+        let mut conn = db::open_in_memory();
+        apply(
+            &mut conn,
+            &visit("https://a.test/rust-book", "The Book", false),
+            10,
+        )
+        .unwrap();
+        apply(
+            &mut conn,
+            &visit("https://rust-lang.org/", "Rust", false),
+            20,
+        )
+        .unwrap();
+        apply(
+            &mut conn,
+            &visit("https://b.test/", "Rust book review", false),
+            30,
+        )
+        .unwrap();
+        let urls = |text: &str| {
+            suggest_candidates(&conn, text)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.url)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(urls("rust")[0], "https://rust-lang.org/");
+        assert_eq!(urls("rust book").len(), 2);
+        assert_eq!(urls(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_site_that_starts_with_the_text_beats_busier_title_matches() {
+        let candidates = [
+            page("https://news.example/gitops", "Git tips", 40, 0, 1),
+            page("https://github.com/", "GitHub", 1, 0, 1),
+            page("https://example.com/legit", "Something", 50, 0, 1),
+        ];
+        let ranked = rank(candidates.to_vec(), "git", NOW);
+        assert_eq!(
+            ranked.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+            [
+                "https://github.com/",
+                "https://news.example/gitops",
+                "https://example.com/legit"
+            ]
+        );
+    }
+
+    #[test]
+    fn typed_and_recent_pages_rank_higher() {
+        let candidates = [
+            page("https://docs.rs/old", "docs old", 10, 0, 60),
+            page("https://docs.rs/typed", "docs typed", 2, 2, 1),
+        ];
+        let ranked = rank(candidates.to_vec(), "docs", NOW);
+        assert_eq!(ranked[0].url, "https://docs.rs/typed");
+    }
+
+    #[test]
+    fn typed_form_drops_scheme_and_www() {
+        assert_eq!(typed_form("https://www.github.com/x"), "github.com/x");
+        assert_eq!(typed_form("file:///C:/a"), "/C:/a");
+        assert_eq!(typed_form("example.com"), "example.com");
     }
 }

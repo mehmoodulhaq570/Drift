@@ -12,6 +12,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
     },
     thread::JoinHandle,
@@ -22,8 +23,8 @@ use rusqlite::Connection;
 use tracing::{error, info, warn};
 
 use crate::{
-    models::TabId,
-    services::history::{self, HistoryPage, HistoryQuery, HistoryWrite},
+    models::{TabId, url_host},
+    services::history::{self, Candidate, HistoryPage, HistoryQuery, HistoryWrite},
     storage::db,
 };
 
@@ -43,8 +44,19 @@ pub struct ReplyTo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
     History(HistoryWrite),
-    HistoryQuery { to: ReplyTo, query: HistoryQuery },
-    HistoryDelete { to: ReplyTo, visits: Vec<i64> },
+    HistoryQuery {
+        to: ReplyTo,
+        query: HistoryQuery,
+    },
+    HistoryDelete {
+        to: ReplyTo,
+        visits: Vec<i64>,
+    },
+    /// Address bar suggestions for `text`. Skipped if a newer one was sent meanwhile.
+    Suggest {
+        generation: u64,
+        text: String,
+    },
 }
 
 impl Job {
@@ -56,6 +68,7 @@ impl Job {
             Self::History(HistoryWrite::Icon { .. }) => "store icon",
             Self::HistoryQuery { .. } => "history query",
             Self::HistoryDelete { .. } => "delete history",
+            Self::Suggest { .. } => "suggest",
         }
     }
 }
@@ -69,9 +82,16 @@ pub enum HistoryReply {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reply {
-    pub to: ReplyTo,
-    pub reply: HistoryReply,
+pub enum Reply {
+    /// For the history page in `to.tab`.
+    History { to: ReplyTo, reply: HistoryReply },
+    /// For the address bar: the best history matches for `text`, and their sites' icons.
+    Suggestions {
+        generation: u64,
+        text: String,
+        ranked: Vec<Candidate>,
+        icons: Vec<(String, Vec<u8>)>,
+    },
 }
 
 type Replies = Arc<Mutex<Vec<Reply>>>;
@@ -80,6 +100,8 @@ pub struct ServiceWorker {
     tx: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
     replies: Replies,
+    /// Generation of the newest suggestion job; older ones still queued are skipped.
+    latest_suggest: Arc<AtomicU64>,
 }
 
 impl ServiceWorker {
@@ -89,6 +111,8 @@ impl ServiceWorker {
         let (tx, rx) = mpsc::channel::<Job>();
         let replies = Replies::default();
         let out = replies.clone();
+        let latest_suggest = Arc::new(AtomicU64::new(0));
+        let latest = latest_suggest.clone();
         let thread = std::thread::Builder::new()
             .name("drift-services".into())
             .spawn(move || {
@@ -103,6 +127,8 @@ impl ServiceWorker {
                     }
                     let wait = next_expiry.saturating_duration_since(Instant::now());
                     match rx.recv_timeout(wait) {
+                        Ok(Job::Suggest { generation, .. })
+                            if generation < latest.load(Ordering::Acquire) => {}
                         Ok(job) => {
                             if let Some(reply) = run(conn.as_mut(), &job) {
                                 lock(&out).push(reply);
@@ -119,6 +145,7 @@ impl ServiceWorker {
                 tx: Some(tx),
                 thread: Some(thread),
                 replies,
+                latest_suggest,
             },
             Err(e) => {
                 warn!(error = %e, "couldn't start the service thread; history won't be recorded");
@@ -126,6 +153,7 @@ impl ServiceWorker {
                     tx: None,
                     thread: None,
                     replies,
+                    latest_suggest,
                 }
             }
         }
@@ -136,6 +164,13 @@ impl ServiceWorker {
         if let Some(tx) = &self.tx {
             let _ = tx.send(job);
         }
+    }
+
+    /// Asks for suggestions; `generation` must grow with every call. Answers to older calls
+    /// that haven't started yet are skipped.
+    pub fn suggest(&self, generation: u64, text: String) {
+        self.latest_suggest.store(generation, Ordering::Release);
+        self.send(Job::Suggest { generation, text });
     }
 
     /// The replies that arrived since the last call, oldest first.
@@ -209,35 +244,63 @@ fn run(conn: Option<&mut Connection>, job: &Job) -> Option<Reply> {
             "slow service job"
         );
     }
-    let reply = match result {
+    match result {
         Ok(reply) => reply,
         Err(e) => {
             if let Some(e) = e {
                 warn!(error = %e, job = job.name(), "service job failed");
             }
-            Some(HistoryReply::Failed)
+            failed(job)
         }
-    };
-    let to = match job {
-        Job::History(_) => return None,
-        Job::HistoryQuery { to, .. } | Job::HistoryDelete { to, .. } => *to,
-    };
-    reply.map(|reply| Reply { to, reply })
+    }
+}
+
+/// What a failed job answers: the history page shows an error, the address bar just shows no
+/// history rows.
+fn failed(job: &Job) -> Option<Reply> {
+    match job {
+        Job::History(_) => None,
+        Job::HistoryQuery { to, .. } | Job::HistoryDelete { to, .. } => Some(Reply::History {
+            to: *to,
+            reply: HistoryReply::Failed,
+        }),
+        Job::Suggest { generation, text } => Some(Reply::Suggestions {
+            generation: *generation,
+            text: text.clone(),
+            ranked: Vec::new(),
+            icons: Vec::new(),
+        }),
+    }
 }
 
 /// The job's reply (`None` for writes). `Err(None)`: failed with nothing more to log (a panic,
 /// already logged, or no database).
-type Outcome = Result<Option<HistoryReply>, Option<rusqlite::Error>>;
+type Outcome = Result<Option<Reply>, Option<rusqlite::Error>>;
 
 fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
+    let history = |to: &ReplyTo, reply| Some(Reply::History { to: *to, reply });
     Ok(match job {
         Job::History(write) => {
             history::apply(conn, write, now)?;
             None
         }
-        Job::HistoryQuery { query, .. } => Some(HistoryReply::Page(history::query(conn, query)?)),
-        Job::HistoryDelete { visits, .. } => {
-            Some(HistoryReply::Deleted(history::delete_visits(conn, visits)?))
+        Job::HistoryQuery { to, query } => {
+            history(to, HistoryReply::Page(history::query(conn, query)?))
+        }
+        Job::HistoryDelete { to, visits } => history(
+            to,
+            HistoryReply::Deleted(history::delete_visits(conn, visits)?),
+        ),
+        Job::Suggest { generation, text } => {
+            let candidates = history::suggest_candidates(conn, text)?;
+            let ranked = history::rank(candidates, text, now);
+            let icons = history::icons_for(conn, ranked.iter().map(|c| url_host(&c.url)))?;
+            Some(Reply::Suggestions {
+                generation: *generation,
+                text: text.clone(),
+                ranked,
+                icons,
+            })
         }
     })
 }
@@ -319,10 +382,14 @@ mod tests {
         let [reply] = replies.as_slice() else {
             panic!("one reply expected: {replies:?}");
         };
-        assert_eq!(reply.to.request, 1);
-        let HistoryReply::Page(page) = &reply.reply else {
+        let Reply::History {
+            to,
+            reply: HistoryReply::Page(page),
+        } = reply
+        else {
             panic!("a page of history expected");
         };
+        assert_eq!(to.request, 1);
         // Written in order, so the query sees all 50 visits; 100 per page.
         assert_eq!(page.visits.len(), 50);
         assert!(!page.more);
@@ -341,8 +408,43 @@ mod tests {
             }
             std::thread::yield_now();
         };
-        assert_eq!(reply.reply, HistoryReply::Failed);
+        assert!(matches!(
+            reply,
+            Reply::History {
+                reply: HistoryReply::Failed,
+                ..
+            }
+        ));
         drop(worker);
         assert!(dir.0.is_dir());
+    }
+
+    #[test]
+    fn suggestions_skip_outdated_requests() {
+        let dir = TempDir::new("suggest");
+        let worker = ServiceWorker::start(dir.0.join("drift.db"), || {});
+        worker.send(Job::History(HistoryWrite::Visit {
+            url: "https://github.com/".into(),
+            title: "GitHub".into(),
+            typed: true,
+        }));
+        // Typed fast: only the newest request still waiting has to be answered.
+        for (generation, text) in [(1, "g"), (2, "gi"), (3, "git")] {
+            worker.suggest(generation, text.into());
+        }
+        let mut replies = Vec::new();
+        while !replies
+            .iter()
+            .any(|r| matches!(r, Reply::Suggestions { generation: 3, .. }))
+        {
+            replies.extend(worker.take_replies());
+            std::thread::yield_now();
+        }
+        let Some(Reply::Suggestions { text, ranked, .. }) = replies.last() else {
+            panic!("suggestions expected");
+        };
+        assert_eq!(text, "git");
+        assert_eq!(ranked[0].url, "https://github.com/");
+        assert!(replies.len() <= 3);
     }
 }

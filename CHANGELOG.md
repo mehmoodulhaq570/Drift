@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Address bar suggestions while typing: what Enter will do (open or search), pages from history and open
+  tabs ("Switch to tab"). Sites you typed before or visit often complete inline. Up/Down choose a row,
+  Esc closes the list. Ranking and timing: [ADR 0010](docs/adr/0010-address-bar-suggestions.md).
 - `drift://history` (Ctrl+H, or History in the ⋯ menu): your visits grouped by day, each page once per day,
   with site icons. Search titles and addresses; delete single entries (✕ or the Delete key) or several at
   once with the checkboxes (Shift+click selects a range). Opens in an existing History tab if there is one.

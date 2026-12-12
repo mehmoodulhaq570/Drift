@@ -2,7 +2,7 @@
 
 > Snapshot of where the project stands, for picking up work in a new session.
 > **Last updated:** 2026-12-12 · **Version:** 0.4.0 (released: merged into `main`, tag `v0.4.0`)
-> · **Current milestone:** MVP 0.5 — Services (steps 1–2 of 9 done on branch `0.5`)
+> · **Current milestone:** MVP 0.5 — Services (steps 1–3 of 9 done on branch `0.5`)
 
 ## Start here (next session)
 
@@ -22,7 +22,12 @@
    Search on 10 000 visits (release, in-memory): p95 0.4 ms (all), 0.7 ms (match), 10.6 ms (no match).
    Live check: 6 real sites → page shows them with icons; time column widened after the check (12-hour
    times wrapped).
-3. **Address bar suggestions** (history, later bookmarks; < 50 ms p95 at 10 000 entries, off the UI thread).
+3. ✅ **Address bar suggestions** (2026-12-12, ADR 0010) — popup window (`ui/suggestion_popup.rs`, no
+   activation), app side in `app/omnibox.rs` (EN_CHANGE → `WM_APP_ADDRESS_EDITED`), numbered requests with
+   stale skipping in the worker, ranking in `services::history::rank`, rows in `browser/suggest.rs`.
+   Inline completion for typed/often-visited sites; search row always offered. Live (release, 10 008
+   addresses): keystroke → dropdown median 8.9 ms, p95 15.4 ms. Not done: search engine suggestions (opt-in
+   setting, step 8), screen reader support (1.0), UI-thread blocking measurement for §18.
 4. Bookmarks · 5. Downloads · 6. Permissions + site info · 7. Privacy + InPrivate (no history jobs:
    `Dispatcher::page_loaded`) · 8. `drift://settings` · 9. Find in page, zoom, print.
 
@@ -89,6 +94,8 @@ Added on branch `0.4` (not released yet):
   file is set aside; what history records.
 - **0009** Page → host messages: engine passes on only its own pages' top-level messages; dispatcher only the
   exact page in that tab; closed request set (`browser/history_page.rs`).
+- **0010** Address bar suggestions: popup window; numbered requests, stale ones skipped; ranking formula;
+  inline completion rules; no search-engine suggestions without opt-in.
 
 ## Measurements (`docs/benchmarks/`)
 
@@ -142,7 +149,7 @@ Added on branch `0.4` (not released yet):
 | `ui/` | Pure layout + hit testing (`chrome`, `tab_strip`, `toolbar`), `renderer.rs`, tokens, icons, address field, new-tab page, `performance_page.rs` (pure report builder; page in `assets/pages/performance.html`) |
 | `models/` | Plain data: ids, geometry, keys, navigation, resource prefs (incl. never-sleep matching), engine processes, session |
 
-Tests: **205 unit tests** + 1 ignored timing test (incl. migrations, damaged/newer database, visit rules,
+Tests: **216 unit tests** + 1 ignored timing test (incl. migrations, damaged/newer database, visit rules,
 history queries/delete/expiry, page request parsing and source checks) (dispatcher tests on the fake engine, every lifecycle transition, pressure with the
 group budget, never-sleep matching, the performance report); `cargo clippy --all-targets -D warnings` clean.
 

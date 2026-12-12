@@ -31,6 +31,8 @@ const WM_APP_FOCUS_CHANGED: u32 = WM_APP + 3;
 pub const WM_APP_MEMORY_SAMPLE: u32 = WM_APP + 4;
 /// The service worker queued replies (history page results).
 pub const WM_APP_SERVICE_REPLY: u32 = WM_APP + 5;
+/// The address field's text changed (`EN_CHANGE` arrives mid-update, from `SetWindowText`).
+const WM_APP_ADDRESS_EDITED: u32 = WM_APP + 6;
 /// Developer commands (see `App::on_dev_command`); ignored unless `DRIFT_DEV_COMMANDS=1`.
 const WM_APP_DEV: u32 = WM_APP + 10;
 
@@ -135,6 +137,37 @@ fn run_window_actions(hwnd: HWND) {
     }
 }
 
+/// The address bar dropdown: shows rows, reports the mouse, never takes activation.
+pub(super) extern "system" fn popup_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let y = || platform::window::point_from_lparam(lparam).1;
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            with_app(|app| app.on_popup_mouse(y(), false));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_app(|app| app.on_popup_mouse(y(), true));
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut painted = false;
+            platform::window::paint(hwnd, || painted = with_app(App::paint_popup).is_some());
+            if !painted {
+                platform::window::invalidate(hwnd, None);
+            }
+            LRESULT(0)
+        }
+        _ => default(hwnd, msg, wparam, lparam),
+    }
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let point = || platform::window::point_from_lparam(lparam);
     match msg {
@@ -203,7 +236,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if code == EN_SETFOCUS || code == EN_KILLFOCUS {
                 platform::window::post(hwnd, WM_APP_FOCUS_CHANGED);
+            } else if code == EN_CHANGE {
+                platform::window::post(hwnd, WM_APP_ADDRESS_EDITED);
             }
+            LRESULT(0)
+        }
+        WM_APP_ADDRESS_EDITED => {
+            with_app(App::on_address_edited);
             LRESULT(0)
         }
         WM_APP_FOCUS_CHANGED => {
