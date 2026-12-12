@@ -94,8 +94,8 @@ Compare against Chrome and Edge on the same machine, same site set, same tab cou
 - **0.1 Engine Host**: done (`docs/benchmarks/0.1.md`); multi-monitor DPI test still open
 - **0.2 Native browser UI**: done (`docs/benchmarks/0.2.md`, ADR 0006); UI is command-driven through `browser/dispatcher.rs`
 - **0.3 Tab management**: done (`docs/benchmarks/0.3.md`) — lifecycle in `tabs/lifecycle.rs`, session in `session.toml`
-- **0.4 Memory optimization** ← next: tune the adaptive policy with benchmarks, `drift://performance`, Chrome/Edge comparison
-- 0.5 Services: bookmarks, history, downloads, privacy, permissions, cookies
+- **0.4 Memory optimization**: done (`docs/benchmarks/0.4.md`, 1.0 targets in ARCHITECTURE.md §16.3)
+- **0.5 Services** ← next: bookmarks, history, downloads, privacy, permissions, cookies
 - 1.0 Release: installer, runtime check/bootstrap, crash handling, published benchmarks
 
 ## Out of scope (for now)

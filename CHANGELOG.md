@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-12 — Adaptive Memory & Performance
+
 ### Added
 - `drift://performance`: a live view of Drift's memory — the whole process group by process type, the pressure
   level and what caused it, each tab's state, protections and what the policy will do next, and how long a
@@ -174,6 +176,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CI on Windows: format, clippy, tests, release build.
 
 [Unreleased]: #unreleased
+[0.4.0]: #040--2026-12-12--adaptive-memory--performance
 [0.3.0]: #030--2026-11-04--tab-management
 [0.2.0]: #020--2026-11-03--native-browser-ui
 [0.1.0]: #010--2026-11-02--engine-host

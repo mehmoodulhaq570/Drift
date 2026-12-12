@@ -1,17 +1,13 @@
 # Drift — Session State
 
 > Snapshot of where the project stands, for picking up work in a new session.
-> **Last updated:** 2026-12-12 · **Version:** 0.3.0 (0.4 work on branch `0.4`, not merged to `main`)
-> · **Current milestone:** MVP 0.4 — all acceptance criteria met; merge into `main` pending the owner's go
+> **Last updated:** 2026-12-12 · **Version:** 0.4.0 (released: merged into `main`, tag `v0.4.0`)
+> · **Current milestone:** MVP 0.5 — Services (not started)
 
 ## Start here (next session)
 
-**0.4 is complete on branch `0.4`; waiting for the owner's go to merge.** Next steps:
-
-1. Owner reviews `docs/benchmarks/0.4.md` and the 1.0 targets in ARCHITECTURE.md §16.3.
-2. On the owner's go: commit the benchmark docs, merge `0.4` into `main`, tag `v0.4.0`, bump the version to 0.4.0,
-   move the CHANGELOG entries from [Unreleased] to 0.4.0.
-3. Start MVP 0.5 (services).
+**0.4.0 is released** (2026-12-12): `0.4` merged into `main` (fast-forward), tag `v0.4.0`. Not pushed.
+Next: plan MVP 0.5 (services) on a new branch `0.5`; ARCHITECTURE.md §18 has its acceptance criteria.
 
 Done on 2026-12-12: **step 6 benchmark run** (`docs/benchmarks/0.4.md`). Full run 13:03–14:18, then 2 memory
 rounds rerun (14:31–15:01) because round 2 hit a network problem (offline / name not resolved in Drift's log).
@@ -33,10 +29,10 @@ power efficiency afterwards. PC not rebooted first (no true cold start).
 | MVP 0.2 — Native browser UI | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.2.md`) |
 | MVP 0.3 — Tab management | ✅ Done — all acceptance criteria met (`docs/benchmarks/0.3.md`) |
 | Resource modes (ADR 0005) | ✅ Stages 1–6 done (decisions executed since 0.3); settings UI is MVP 0.5 |
-| MVP 0.4 — Adaptive memory & performance | ✅ Done on branch `0.4` (`docs/benchmarks/0.4.md`); merge into `main` pending |
+| MVP 0.4 — Adaptive memory & performance | ✅ Done — released as `v0.4.0` (`docs/benchmarks/0.4.md`) |
 | MVP 0.5 – 1.0 | Planned |
 
-Releases are tagged on `main`: `v0.2.0`, `v0.3.0`. Work happens on a milestone branch, merged when done.
+Releases are tagged on `main`: `v0.2.0`, `v0.3.0`, `v0.4.0`. Work happens on a milestone branch, merged when done.
 
 ## What Drift does today (0.3)
 

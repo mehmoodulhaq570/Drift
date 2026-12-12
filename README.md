@@ -6,9 +6,9 @@ Drift uses Microsoft WebView2 (Chromium) to render web pages and builds everythi
 navigation, tabs, storage, privacy controls and — its main focus — **adaptive memory management** that keeps
 the tab you're using fast while putting the tabs you're not using to sleep.
 
-> **Status: early development (v0.3.0).** Drift has its designed interface (tabs in the title bar, toolbar,
+> **Status: early development (v0.4.0).** Drift has its designed interface (tabs in the title bar, toolbar,
 > address pill, floating page card, new-tab page), puts background tabs to sleep, and restores your tabs after
-> a restart or a crash. Next: tuning memory behaviour with benchmarks — see [Roadmap](#roadmap).
+> a restart or a crash. Next: history, bookmarks, downloads and a settings page — see [Roadmap](#roadmap).
 
 ## Why Drift
 
@@ -16,7 +16,8 @@ the tab you're using fast while putting the tabs you're not using to sleep.
   enforcing a fixed RAM cap.
 - **Measured, not claimed.** Every memory decision is based on benchmarks in [`docs/benchmarks/`](docs/benchmarks/).
   In Drift 0.3, a background tab costs ~149 MB while running, ~15 MB asleep and nothing once discarded
-  ([0.3 benchmark](docs/benchmarks/0.3.md)).
+  ([0.3 benchmark](docs/benchmarks/0.3.md)). In Drift 0.4, with 10 tabs left alone for 11 minutes, Drift used
+  466 MB against 1724 MB for Edge and 1826 MB for Chrome ([0.4 benchmark](docs/benchmarks/0.4.md)).
 - **Three resource modes:** Performance · **Balanced (default)** · Memory Saver ([ADR 0005](docs/adr/0005-resource-modes.md)).
 - **Native Windows 11 look:** custom title bar, Mica, tab pills and a floating page card
   ([design tokens](docs/design/tokens.md)).
@@ -37,7 +38,7 @@ cargo run -- "rust ownership"  # or a search
 cargo build --release          # optimized build: target/release/drift.exe
 ```
 
-## Using Drift (v0.3)
+## Using Drift (v0.4)
 
 | Action | Shortcut |
 |---|---|
@@ -148,9 +149,9 @@ and pauses the automatic policy, so benchmarks control the tab states themselves
 | 0.0 | Foundations: spikes, ADRs, design direction | Done |
 | 0.1 | Engine Host: window, WebView2, navigation, errors, clean shutdown | Done |
 | 0.2 | Native UI: custom title bar, tab pills, toolbar, address bar, multiple tabs | Done |
-| **0.3** | **Tab management: sleeping, discarding, session restore, pinned tabs** | **Done** |
-| 0.4 | Memory performance: tuned policies, `drift://performance`, Chrome/Edge comparison | Next |
-| 0.5 | Services: history, bookmarks, downloads, permissions, privacy, settings page | Planned |
+| 0.3 | Tab management: sleeping, discarding, session restore, pinned tabs | Done |
+| **0.4** | **Memory performance: tuned policies, `drift://performance`, Chrome/Edge comparison** | **Done** |
+| 0.5 | Services: history, bookmarks, downloads, permissions, privacy, settings page | Next |
 | 1.0 | Release: installer, default browser, crash handling, accessibility | Planned |
 
 Details and acceptance criteria: [ARCHITECTURE.md §18](docs/ARCHITECTURE.md#18-mvp-roadmap).
