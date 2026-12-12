@@ -19,8 +19,6 @@ use crate::{
 pub(super) struct Omnibox {
     /// What the user typed, without any inline completion.
     typed: String,
-    /// Text Drift itself put in the field; the change notification it causes isn't typing.
-    shown: Option<String>,
     /// Numbers the requests; only the answer to the latest is used.
     generation: u64,
     sent: Option<Instant>,
@@ -37,10 +35,11 @@ impl App {
             return;
         }
         let text = self.address_bar.text();
-        if self.omnibox.shown.as_deref() == Some(text.as_str()) {
+        // Drift's own changes (inline completion, a selected row, the page's address after a
+        // navigation) aren't typing.
+        if self.address_bar.is_set_by_drift(&text) {
             return;
         }
-        self.omnibox.shown = None;
         let (start, end) = self.address_bar.selection();
         let at_end = start == end && end == text.encode_utf16().count();
         let grew = text.len() > self.omnibox.typed.len() && text.starts_with(&self.omnibox.typed);
@@ -91,7 +90,6 @@ impl App {
             && let Some(full) = &suggestions.inline
             && self.address_bar.text() == text
         {
-            self.omnibox.shown = Some(full.clone());
             self.address_bar
                 .set_text_selecting_from(full, text.encode_utf16().count());
         }
@@ -149,7 +147,6 @@ impl App {
                 // First Esc closes the dropdown and drops the completion; the next leaves.
                 let typed = self.omnibox.typed.clone();
                 self.close_suggestions();
-                self.omnibox.shown = Some(typed.clone());
                 self.address_bar
                     .set_text_selecting_from(&typed, typed.encode_utf16().count());
                 true
@@ -165,7 +162,6 @@ impl App {
             Some(r) if row > 0 => typed_form(&r.target).to_owned(),
             _ => self.omnibox.typed.clone(),
         };
-        self.omnibox.shown = Some(text.clone());
         self.address_bar
             .set_text_selecting_from(&text, text.encode_utf16().count());
     }

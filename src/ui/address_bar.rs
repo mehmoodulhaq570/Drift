@@ -2,6 +2,8 @@
 //! clipboard and screen-reader support for free (ADR 0001). It is borderless and shown inside the
 //! Direct2D address pill only while editing; otherwise the pill draws the site chip.
 
+use std::cell::RefCell;
+
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, WPARAM},
@@ -30,6 +32,9 @@ pub struct AddressBar {
     font: HFONT,
     background: HBRUSH,
     colors: (COLORREF, COLORREF),
+    /// The last text Drift put in the field itself, until the user changes it: its change
+    /// notification isn't typing.
+    set_by_drift: RefCell<Option<String>>,
 }
 
 /// GDI color for an opaque token color.
@@ -75,6 +80,7 @@ impl AddressBar {
             font: HFONT::default(),
             background: HBRUSH::default(),
             colors: (COLORREF::default(), COLORREF::default()),
+            set_by_drift: RefCell::new(None),
         };
         bar.set_dpi(dpi);
         bar.set_palette(palette);
@@ -167,6 +173,7 @@ impl AddressBar {
     }
 
     pub fn set_text(&self, text: &str) {
+        *self.set_by_drift.borrow_mut() = Some(text.to_owned());
         // SAFETY: the HSTRING outlives the call.
         let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(text)) };
     }
@@ -202,6 +209,17 @@ impl AddressBar {
             );
             SendMessageW(self.hwnd, EM_SCROLLCARET, None, None);
         }
+    }
+
+    /// Whether `text` (the field's text after a change notification) was put there by Drift
+    /// rather than typed. Forgets Drift's text once the user has changed it.
+    pub fn is_set_by_drift(&self, text: &str) -> bool {
+        let mut set = self.set_by_drift.borrow_mut();
+        if set.as_deref() == Some(text) {
+            return true;
+        }
+        *set = None;
+        false
     }
 
     pub fn has_focus(&self) -> bool {
