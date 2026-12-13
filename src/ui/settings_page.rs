@@ -1,0 +1,96 @@
+//! `drift://settings`: the static page (`assets/pages/settings.html`) and the JSON it is sent
+//! (ADR 0013). Pure; the app posts the JSON to the page.
+
+use std::{io, path::Path};
+
+use serde::Serialize;
+
+use super::new_tab_page::write_if_changed;
+use crate::{
+    models::{ResourceMode, SearchProvider, Startup, Theme},
+    storage::settings::Settings,
+};
+
+const PAGE: &str = include_str!("../../assets/pages/settings.html");
+pub const FILE_NAME: &str = "settings.html";
+
+/// Writes the page into `folder` unless it is already up to date.
+pub fn install(folder: &Path) -> io::Result<()> {
+    write_if_changed(folder, FILE_NAME, PAGE)
+}
+
+/// The current settings, in the shape the page sends changes in, plus the folder downloads go to
+/// (`download_folder`: the setting or the Windows Downloads folder), which the page only shows.
+pub fn settings_json(settings: &Settings, download_folder: &str) -> String {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Flat<'a> {
+        startup: Startup,
+        theme: Theme,
+        search_engine: SearchProvider,
+        show_bookmark_bar: bool,
+        mode: ResourceMode,
+        automatic_tab_suspension: bool,
+        protect_pinned_tabs: bool,
+        protect_audio_tabs: bool,
+        never_sleep_sites: &'a [String],
+        download_folder: &'a str,
+        custom_download_folder: bool,
+    }
+    #[derive(Serialize)]
+    struct Message<'a> {
+        r#type: &'static str,
+        settings: Flat<'a>,
+    }
+    let r = &settings.resource_preferences;
+    let message = Message {
+        r#type: "settings",
+        settings: Flat {
+            startup: settings.startup,
+            theme: settings.theme,
+            search_engine: settings.search_engine,
+            show_bookmark_bar: settings.show_bookmark_bar,
+            mode: r.mode,
+            automatic_tab_suspension: r.automatic_tab_suspension,
+            protect_pinned_tabs: r.protect_pinned_tabs,
+            protect_audio_tabs: r.protect_audio_tabs,
+            never_sleep_sites: &r.never_sleep_sites,
+            download_folder,
+            custom_download_folder: settings.download_folder.is_some(),
+        },
+    };
+    // Serializing strings, enums and booleans into a String can't fail.
+    serde_json::to_string(&message).unwrap_or_default()
+}
+
+/// The change was refused (malformed); the page shows the settings it is sent next.
+pub fn rejected_json() -> &'static str {
+    r#"{"type":"rejected"}"#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::settings_page::{PageRequest, parse};
+
+    #[test]
+    fn what_the_page_is_sent_reads_back_as_a_change_of_nothing() {
+        let mut settings = Settings::default();
+        settings.resource_preferences.never_sleep_sites = vec!["youtube.com".into()];
+        let json = settings_json(&settings, r"C:\Users\a\Downloads");
+        assert!(json.starts_with(r#"{"type":"settings","settings":{"startup":"restore","#));
+        // The page sends changes in the same shape, so the same values change nothing. The
+        // download folder is only shown: it can't be sent back as a change.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["settings"]["downloadFolder"], r"C:\Users\a\Downloads");
+        assert_eq!(value["settings"]["customDownloadFolder"], false);
+        let shown = value["settings"].as_object_mut().unwrap();
+        shown.remove("downloadFolder");
+        shown.remove("customDownloadFolder");
+        let change = serde_json::json!({ "type": "change", "changes": value["settings"] });
+        let Some(PageRequest::Change(changes)) = parse(&change.to_string()) else {
+            panic!("not a change");
+        };
+        assert_eq!(changes.applied_to(&settings), settings);
+    }
+}

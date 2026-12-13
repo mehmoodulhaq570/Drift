@@ -7,8 +7,10 @@ use windows::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
             Dwm::{
-                DWM_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-                DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+                DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW,
+                DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+                DwmSetWindowAttribute,
             },
             Gdi::{
                 BeginPaint, ClientToScreen, CreateRoundRectRgn, EndPaint, GetMonitorInfoW,
@@ -334,21 +336,20 @@ pub enum MenuItem {
         enabled: bool,
     },
     Separator,
+    /// Opens another menu (bookmark folders).
+    Submenu {
+        label: String,
+        items: Vec<MenuItem>,
+    },
 }
 
-/// Shows a popup menu at a client point — its top-right corner there when `right_align`, else
-/// its top-left — and returns the chosen id. Runs a modal loop: call it without app state held.
-pub fn show_popup_menu(
-    hwnd: HWND,
-    items: &[MenuItem],
-    (x, y): (i32, i32),
-    right_align: bool,
-) -> Option<u32> {
-    let mut pt = POINT { x, y };
-    // SAFETY: the menu is created, shown modally and destroyed on this thread; labels outlive
-    // the AppendMenuW calls, which copy them.
+/// Builds a popup menu with its submenus. Destroying it destroys them too.
+///
+/// # Safety
+/// Call on the UI thread; the caller destroys the returned menu.
+unsafe fn build_menu(items: &[MenuItem]) -> Option<HMENU> {
+    // SAFETY: the caller's contract; labels outlive the AppendMenuW calls, which copy them.
     unsafe {
-        let _ = ClientToScreen(hwnd, &mut pt);
         let menu = CreatePopupMenu().ok()?;
         for item in items {
             let _ = match item {
@@ -362,8 +363,35 @@ pub fn show_popup_menu(
                     )
                 }
                 MenuItem::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, None),
+                MenuItem::Submenu { label, items } => match build_menu(items) {
+                    // The parent owns the submenu from here on.
+                    Some(sub) => AppendMenuW(
+                        menu,
+                        MF_STRING | MF_POPUP,
+                        sub.0 as usize,
+                        &HSTRING::from(label.as_str()),
+                    ),
+                    None => continue,
+                },
             };
         }
+        Some(menu)
+    }
+}
+
+/// Shows a popup menu at a client point — its top-right corner there when `right_align`, else
+/// its top-left — and returns the chosen id. Runs a modal loop: call it without app state held.
+pub fn show_popup_menu(
+    hwnd: HWND,
+    items: &[MenuItem],
+    (x, y): (i32, i32),
+    right_align: bool,
+) -> Option<u32> {
+    let mut pt = POINT { x, y };
+    // SAFETY: the menu is created, shown modally and destroyed on this thread.
+    unsafe {
+        let _ = ClientToScreen(hwnd, &mut pt);
+        let menu = build_menu(items)?;
         let align = if right_align {
             TPM_RIGHTALIGN
         } else {
@@ -413,6 +441,79 @@ pub fn screen_to_client(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
     // SAFETY: pt is a valid in/out pointer.
     let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
     (pt.x, pt.y)
+}
+
+pub fn client_to_screen(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
+    let mut pt = POINT { x, y };
+    // SAFETY: pt is a valid in/out pointer.
+    let _ = unsafe { ClientToScreen(hwnd, &mut pt) };
+    (pt.x, pt.y)
+}
+
+/// A borderless popup above `owner` that never takes activation, so the window that has the
+/// keyboard (the address field) keeps it while the popup is clicked (address bar suggestions).
+/// Rounded corners and a shadow on Windows 11.
+pub fn create_popup(owner: HWND, class: PCWSTR, wndproc: WNDPROC) -> Result<HWND> {
+    // SAFETY: class name is static; wndproc is a valid window procedure; the attribute pointer
+    // references a local of the size passed.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DROPSHADOW,
+            lpfnWndProc: wndproc,
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err(Error::from_thread());
+        }
+        let hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            Some(owner),
+            None,
+            Some(instance),
+            None,
+        )?;
+        let corners: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corners as *const _ as *const _,
+            size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+        Ok(hwnd)
+    }
+}
+
+/// Moves a popup to `r` (screen pixels) and shows it without activating it.
+pub fn show_popup(hwnd: HWND, r: Rect) {
+    // SAFETY: hwnd is a window owned by this thread.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            r.x,
+            r.y,
+            r.width,
+            r.height,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+    };
+}
+
+pub fn hide(hwnd: HWND) {
+    // SAFETY: hwnd is a window owned by this thread.
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
 }
 
 /// Sends all mouse input to the window until `release_mouse` (dragging a tab).

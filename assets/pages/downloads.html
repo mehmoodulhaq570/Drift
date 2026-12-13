@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="color-scheme" content="light dark">
+<title>Downloads</title>
+<style>
+  /* Tokens: docs/design/tokens.md (light / dark), as on drift://history. */
+  :root {
+    --page: #FFFFFF; --text: #16171A; --text2: #5A5E66; --tile: #F1F2F4; --line: rgba(0,0,0,0.07);
+    --hover: rgba(0,0,0,0.045); --accent: #5B5BF0; --accent-soft: #ECECFE; --on-soft: #3D3DC4;
+    --danger: #C42B1C; --input: #FFFFFF; --ring: rgba(0,0,0,0.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #16171A; --text: #F3F4F6; --text2: #A6ABB3; --tile: #24262B; --line: rgba(255,255,255,0.07);
+      --hover: rgba(255,255,255,0.06); --accent: #8E8EFF; --accent-soft: rgba(142,142,255,0.16);
+      --on-soft: #B9B9FF; --danger: #FF6B5B; --input: #24262B; --ring: rgba(255,255,255,0.14);
+    }
+  }
+  html, body { margin: 0; background: var(--page); color: var(--text); }
+  body {
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 13px;
+    line-height: 18px; padding: 0 40px 40px; box-sizing: border-box; max-width: 880px; margin: 0 auto;
+  }
+  header { position: sticky; top: 0; z-index: 1; background: var(--page); padding: 32px 0 12px; }
+  .title { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; }
+  h1 {
+    flex: 1; margin: 0; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  .search { position: relative; }
+  .search svg { position: absolute; left: 12px; top: 10px; width: 16px; height: 16px; color: var(--text2); }
+  #q {
+    width: 100%; box-sizing: border-box; height: 36px; padding: 0 12px 0 36px; border-radius: 18px;
+    border: none; outline: none; background: var(--input); color: var(--text); font: inherit; font-size: 14px;
+    box-shadow: 0 0 0 1px var(--ring);
+  }
+  #q:focus { box-shadow: 0 0 0 2px var(--accent); }
+  #q::placeholder { color: var(--text2); }
+  button {
+    font: inherit; border: none; border-radius: 14px; height: 28px; padding: 0 12px; cursor: pointer;
+    background: transparent; color: inherit;
+  }
+  button:hover { background: var(--hover); }
+  button.link { color: var(--accent); font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  h2 { margin: 20px 0 4px; padding: 0 8px; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--text2); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 6px 4px 6px 12px; border-radius: 8px; box-sizing: border-box; }
+  .row:hover, .row:focus-within { background: var(--hover); }
+  .file { width: 20px; height: 20px; flex: none; color: var(--text2); }
+  .body { flex: 1; min-width: 0; }
+  .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: none; }
+  a.name:hover { text-decoration: underline; }
+  .gone .name, .gone .file { color: var(--text2); }
+  .gone .name { text-decoration: line-through; }
+  .meta { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+  .meta.failed { color: var(--danger); }
+  .bar { height: 3px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; }
+  .bar > div { height: 100%; background: var(--accent); }
+  .paused .bar > div { background: var(--text2); }
+  .actions { display: flex; gap: 2px; flex: none; }
+  .icon { width: 28px; padding: 0; display: flex; align-items: center; justify-content: center; color: var(--text2); }
+  .icon svg { width: 14px; height: 14px; }
+  .status { color: var(--text2); text-align: center; padding: 48px 0; margin: 0; }
+  .status[hidden] { display: none; }
+  @media (max-width: 640px) { body { padding: 0 16px 24px; } }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title"><h1>Downloads</h1><button id="clear" class="link" type="button" hidden>Clear list</button></div>
+    <div class="search">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.75"/><path d="M10.5 10.5L14 14"/>
+      </svg>
+      <input id="q" type="search" placeholder="Search downloads" aria-label="Search downloads" autocomplete="off" spellcheck="false">
+    </div>
+  </header>
+  <main id="list"></main>
+  <p id="status" class="status" aria-live="polite">Loading…</p>
+<script>
+  'use strict';
+  // The list comes from Drift's database (src/ui/downloads_page.rs, ADR 0014); this run's
+  // downloads then get live updates by key. Files are opened by their row id, never by path.
+  if (window.top !== window.self) throw new Error('drift://downloads can only be opened as a page');
+  const webview = window.chrome && window.chrome.webview;
+  const $ = (id) => document.getElementById(id);
+  const list = $('list'), status = $('status'), q = $('q'), clear = $('clear');
+  const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const ICONS = {
+    pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
+    resume: '<path d="M5 3l7.5 5L5 13z"/>',
+    cancel: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
+    show: '<path d="M2 4h4.2l1.5 1.5H14v7H2z"/>',
+    remove: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
+  };
+  const ERRORS = {
+    network: 'network error', server: "the site's server refused it", no_space: 'the disk is full',
+    file: "couldn't save the file", blocked: 'blocked', shutdown: 'Drift closed', other: 'unknown error',
+  };
+  let items = [];
+
+  function send(m) { if (webview) webview.postMessage(m); }
+  function el(tag, className, text) {
+    const n = document.createElement(tag);
+    if (className) n.className = className;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function bytes(n) {
+    if (n < 1000) return n + ' B';
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let v = n / 1000, u = 0;
+    while (v >= 1000 && u < units.length - 1) { v /= 1000; u++; }
+    return (v < 10 ? v.toFixed(1) : Math.round(v)) + ' ' + units[u];
+  }
+  function host(url) { try { return new URL(url).host; } catch { return ''; } }
+  function meta(d) {
+    const amount = d.total ? bytes(d.received) + ' of ' + bytes(d.total) : bytes(d.received);
+    switch (d.state) {
+      case 'in_progress': return amount;
+      case 'paused': return 'Paused · ' + amount;
+      case 'completed': return bytes(d.received) + ' · ' + host(d.url);
+      case 'cancelled': return 'Cancelled · ' + host(d.url);
+      default: return 'Failed · ' + (ERRORS[d.error] || ERRORS.other);
+    }
+  }
+  function button(kind, label, onClick) {
+    const b = el('button', 'icon');
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    b.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[kind] + '</svg>';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function row(d) {
+    const li = el('li', 'row');
+    li.dataset.id = d.id;
+    const active = d.state === 'in_progress' || d.state === 'paused';
+    li.classList.toggle('paused', d.state === 'paused');
+    li.classList.toggle('gone', d.state === 'cancelled' || d.state === 'failed');
+    li.innerHTML = '<svg class="file" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.75h5.5l3 3v9.5H4z M9.5 1.75v3h3"/></svg>';
+    const body = el('div', 'body');
+    let name;
+    if (d.state === 'completed') {
+      name = el('a', 'name', d.fileName);
+      name.href = '#';
+      name.title = 'Open ' + d.fileName;
+      name.addEventListener('click', (e) => { e.preventDefault(); send({ type: 'open', id: d.id }); });
+    } else {
+      name = el('span', 'name', d.fileName);
+    }
+    const m = el('div', 'meta' + (d.state === 'failed' ? ' failed' : ''), meta(d));
+    m.title = d.url;
+    body.append(name, m);
+    if (active && d.total) {
+      const bar = el('div', 'bar');
+      const fill = el('div');
+      fill.style.width = Math.min(100, d.received / d.total * 100) + '%';
+      bar.append(fill);
+      body.append(bar);
+    }
+    const actions = el('div', 'actions');
+    if (d.key != null && d.state === 'in_progress') actions.append(button('pause', 'Pause', () => send({ type: 'pause', key: d.key })));
+    if (d.key != null && (d.state === 'paused' || (d.state === 'failed' && d.canResume))) actions.append(button('resume', 'Resume', () => send({ type: 'resume', key: d.key })));
+    if (d.key != null && (active || (d.state === 'failed' && d.canResume))) actions.append(button('cancel', 'Cancel', () => send({ type: 'cancel', key: d.key })));
+    if (d.state === 'completed') actions.append(button('show', 'Show in folder', () => send({ type: 'show', id: d.id })));
+    if (!active) actions.append(button('remove', 'Remove from list', () => {
+      send({ type: 'remove', ids: [d.id] });
+      items = items.filter((x) => x.id !== d.id);
+      render();
+    }));
+    li.append(body, actions);
+    return li;
+  }
+
+  function render() {
+    const text = q.value.trim().toLowerCase();
+    const shown = text ? items.filter((d) => d.fileName.toLowerCase().includes(text) || d.url.toLowerCase().includes(text)) : items;
+    list.replaceChildren();
+    let day = null, ul = null;
+    for (const d of shown) {
+      const key = new Date(d.started).toDateString();
+      if (key !== day) {
+        day = key;
+        list.append(el('h2', '', dayFormat.format(new Date(d.started))));
+        ul = el('ul');
+        list.append(ul);
+      }
+      ul.append(row(d));
+    }
+    clear.hidden = !items.some((d) => d.state !== 'in_progress' && d.state !== 'paused');
+    status.hidden = shown.length > 0;
+    status.textContent = items.length === 0 ? 'Files you download will show up here.' : 'No downloads match your search.';
+  }
+
+  q.addEventListener('input', render);
+  clear.addEventListener('click', () => {
+    send({ type: 'clear' });
+    items = items.filter((d) => d.state === 'in_progress' || d.state === 'paused');
+    render();
+  });
+
+  if (webview) {
+    webview.addEventListener('message', (e) => {
+      const m = e.data;
+      if (!m || typeof m !== 'object') return;
+      if (m.type === 'list') { items = m.items; render(); }
+      else if (m.type === 'unavailable') { items = []; status.hidden = false; status.textContent = "Downloads can't be shown right now."; }
+      else if (m.type === 'update') {
+        const d = items.find((x) => x.key === m.item.key);
+        if (!d) { send({ type: 'list' }); return; }  // started after the list was read
+        Object.assign(d, m.item);
+        const old = list.querySelector('[data-id="' + d.id + '"]');
+        if (old) old.replaceWith(row(d)); else render();
+        clear.hidden = !items.some((x) => x.state !== 'in_progress' && x.state !== 'paused');
+      }
+    });
+    send({ type: 'list' });
+  } else {
+    status.textContent = 'Downloads can only be shown in Drift.';
+  }
+</script>
+</body>
+</html>

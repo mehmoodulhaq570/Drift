@@ -7,6 +7,7 @@ use std::{collections::HashMap, rc::Rc};
 use windows::{Win32::Foundation::HWND, core::Result};
 
 use super::{
+    bookmark_bar::{BarLayout, BarSlot, ITEM_HEIGHT},
     chrome::{ChromeHit, ChromeLayout},
     icons::{self, Icon},
     tab_strip::TabSlot,
@@ -14,11 +15,13 @@ use super::{
     url_display::{self, Security},
 };
 use crate::{
-    models::{Color, RectF, TabId},
+    browser::downloads::Summary,
+    models::{Color, RectF, TabId, url_host},
     platform::{
         canvas::{Align, Canvas, Frame, Image, PathOp, TextFormat, Weight},
         window::CaptionButton,
     },
+    services::bookmarks::Bookmark,
 };
 
 /// Stand-in favicon until favicons arrive (Segoe Fluent Icons / MDL2 Assets).
@@ -26,6 +29,7 @@ const GLOBE_GLYPH: &str = "\u{E774}";
 const ADDRESS_PLACEHOLDER: &str = "Search or enter address";
 const CHIP_HEIGHT: f32 = 26.0;
 const CHIP_ICON: f32 = 13.0;
+const EMPTY_BAR_HINT: &str = "Click the star in the address bar to add pages here";
 
 /// What the title bar shows for one tab.
 pub struct TabView<'a> {
@@ -48,6 +52,12 @@ pub struct ToolbarState<'a> {
     pub editing: bool,
     /// URL to show in the pill; empty shows the placeholder.
     pub url: &'a str,
+    /// The star: filled when bookmarked; `None` hides it (the page can't be bookmarked).
+    pub bookmarked: Option<bool>,
+    /// The page zoom when it isn't 100 % (the zoom chip).
+    pub zoom: Option<u16>,
+    /// The downloads button's state, while it is shown.
+    pub downloads: Option<Summary>,
 }
 
 /// The loading bar on the page card's top edge.
@@ -76,6 +86,15 @@ pub struct ChromeState<'a> {
     pub progress: Option<Progress>,
     /// Sleeping or discarded tabs, for the memory pill.
     pub resting: usize,
+    /// What the bookmarks bar shows, when the layout has one.
+    pub bar: Option<BarView<'a>>,
+}
+
+/// The bookmarks bar's folders (the snapshot from the service worker).
+#[derive(Clone, Copy)]
+pub struct BarView<'a> {
+    pub bar: &'a Bookmark,
+    pub other: &'a Bookmark,
 }
 
 struct Fonts {
@@ -84,6 +103,7 @@ struct Fonts {
     favicon: TextFormat,
     chip: TextFormat,
     address: TextFormat,
+    zoom: TextFormat,
 }
 
 pub struct ChromeRenderer {
@@ -91,6 +111,8 @@ pub struct ChromeRenderer {
     fonts: Fonts,
     /// Decoded favicons by tab, with the bytes they came from (`None`: undecodable).
     favicons: HashMap<TabId, (Rc<[u8]>, Option<Image>)>,
+    /// Icons of the sites on the bookmarks bar, by host.
+    bar_icons: HashMap<String, Image>,
 }
 
 impl ChromeRenderer {
@@ -103,12 +125,27 @@ impl ChromeRenderer {
             favicon: canvas.text_format(font::ICONS, 14.0, Weight::Regular, Align::Center)?,
             chip: text(font::CHIP, Weight::Semibold)?,
             address: text(font::ADDRESS, Weight::Regular)?,
+            zoom: canvas.text_format(font::TEXT, font::TAB, Weight::Regular, Align::Center)?,
         };
         Ok(Self {
             canvas,
             fonts,
             favicons: HashMap::new(),
+            bar_icons: HashMap::new(),
         })
+    }
+
+    /// Width of a bookmark title on the bar, in DIPs.
+    pub fn measure_bar_title(&self, title: &str) -> f32 {
+        self.canvas.measure(title, &self.fonts.tab)
+    }
+
+    /// Decodes the bar's site icons (sent with each bookmarks snapshot).
+    pub fn set_bar_icons(&mut self, icons: &[(String, Vec<u8>)]) {
+        self.bar_icons = icons
+            .iter()
+            .filter_map(|(host, png)| Some((host.clone(), self.canvas.decode_image(png)?)))
+            .collect();
     }
 
     pub fn resize(&mut self) {
@@ -137,7 +174,7 @@ impl ChromeRenderer {
 
     pub fn paint(&mut self, layout: &ChromeLayout, state: &ChromeState) -> Result<()> {
         self.update_favicons(state.tabs);
-        let (fonts, favicons) = (&self.fonts, &self.favicons);
+        let (fonts, favicons, bar_icons) = (&self.fonts, &self.favicons, &self.bar_icons);
         self.canvas.draw(|f| {
             let p = theme::palette(state.dark);
             if layout.fullscreen {
@@ -166,6 +203,9 @@ impl ChromeRenderer {
             ctx.page_card(layout.page);
             ctx.title_bar(layout);
             ctx.toolbar(layout);
+            if let (Some(bar), Some(view)) = (&layout.bar, state.bar) {
+                ctx.bookmarks_bar(bar, view, bar_icons);
+            }
             if let Some(pill) = layout.toolbar.memory_pill {
                 ctx.memory_pill(pill, state.resting);
             }
@@ -405,7 +445,141 @@ impl Ctx<'_> {
                     .stroke_rounded(rect.inset(-1.0), radius::BUTTON + 1.0, 2.0, self.p.accent);
             }
         }
+        if let (Some(rect), Some(summary)) = (t.downloads, s.downloads) {
+            self.downloads_button(rect, summary);
+        }
         self.address_pill(layout);
+    }
+
+    /// The download glyph; a ring around it shows the progress of running downloads (a quarter
+    /// arc when their size isn't known), and a dot that one finished since the flyout was opened.
+    fn downloads_button(&self, rect: RectF, summary: Summary) {
+        let (f, p) = (self.f, self.p);
+        self.button_bg(rect, ChromeHit::Downloads, radius::BUTTON);
+        let color = if summary.active > 0 {
+            p.accent.faded(self.dim)
+        } else {
+            self.icon_color()
+        };
+        icons::draw(f, Icon::Download, rect.centered_square(size::GLYPH), color);
+        let center = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        let radius = rect.width / 2.0 - 4.0;
+        if summary.active > 0 {
+            f.arc(center, radius, 0.0, 359.9, 2.0, p.chip);
+            let sweep = summary
+                .fraction
+                .map_or(90.0, |x| (x * 360.0).clamp(4.0, 359.9));
+            f.arc(center, radius, 0.0, sweep, 2.0, p.accent.faded(self.dim));
+        }
+        if summary.unseen {
+            f.fill_circle((rect.right() - 9.0, rect.y + 9.0), 3.5, p.accent);
+        }
+        if self.state.key_focus == Some(ChromeHit::Downloads) {
+            f.stroke_rounded(rect.inset(-1.0), radius::BUTTON + 1.0, 2.0, p.accent);
+        }
+    }
+
+    fn bookmarks_bar(&self, bar: &BarLayout, view: BarView, icons: &HashMap<String, Image>) {
+        let (f, p) = (self.f, self.p);
+        if view.bar.children.is_empty() {
+            let hint = RectF {
+                x: bar.row.x + 16.0,
+                width: (bar.row.width - 32.0).max(0.0),
+                ..bar.row
+            };
+            f.text(
+                EMPTY_BAR_HINT,
+                &self.fonts.tab,
+                hint,
+                p.text_secondary.faded(self.dim),
+            );
+        }
+        for slot in &bar.items {
+            if let Some(bookmark) = view.bar.children.get(slot.index) {
+                self.bar_chip(slot, ChromeHit::BarItem(slot.index), bookmark, icons);
+            }
+        }
+        if let Some(rect) = bar.overflow {
+            self.button_bg(rect, ChromeHit::BarOverflow, radius::BUTTON);
+            icons::draw(
+                f,
+                Icon::Overflow,
+                rect.centered_square(size::GLYPH),
+                self.icon_color(),
+            );
+        }
+        if let Some(slot) = &bar.other {
+            self.bar_chip(slot, ChromeHit::BarOther, view.other, icons);
+        }
+    }
+
+    fn bar_chip(
+        &self,
+        slot: &BarSlot,
+        hit: ChromeHit,
+        bookmark: &Bookmark,
+        icons: &HashMap<String, Image>,
+    ) {
+        let (f, p) = (self.f, self.p);
+        self.button_bg(slot.rect, hit, radius::BUTTON);
+        match &bookmark.url {
+            None => icons::draw(f, Icon::Folder, slot.icon, self.icon_color()),
+            Some(url) => match icons.get(&url_host(url)) {
+                Some(image) => f.image(image, slot.icon, self.dim),
+                None => f.text(
+                    GLOBE_GLYPH,
+                    &self.fonts.favicon,
+                    slot.icon,
+                    p.text_secondary.faded(self.dim),
+                ),
+            },
+        }
+        if slot.title.width > 0.0 {
+            f.text(
+                &bookmark.title,
+                &self.fonts.tab,
+                RectF {
+                    height: ITEM_HEIGHT,
+                    ..slot.title
+                },
+                p.text_primary.faded(self.dim),
+            );
+        }
+    }
+
+    /// The star button inside the address pill: outline, or filled in the accent when bookmarked.
+    fn star(&self, rect: RectF, bookmarked: bool) {
+        self.button_bg(rect, ChromeHit::Star, rect.height / 2.0);
+        let (icon, color) = if bookmarked {
+            (Icon::StarFilled, self.p.accent.faded(self.dim))
+        } else {
+            (Icon::Star, self.icon_color())
+        };
+        icons::draw(self.f, icon, rect.centered_square(size::GLYPH), color);
+        if self.state.key_focus == Some(ChromeHit::Star) {
+            self.f.stroke_rounded(
+                rect.inset(-1.0),
+                rect.height / 2.0 + 1.0,
+                2.0,
+                self.p.accent,
+            );
+        }
+    }
+
+    /// "125%" in the address pill; a button that resets the zoom.
+    fn zoom_chip(&self, rect: RectF, percent: u16) {
+        self.button_bg(rect, ChromeHit::Zoom, rect.height / 2.0);
+        let color = self.p.text_secondary.faded(self.dim);
+        self.f
+            .text(&format!("{percent}%"), &self.fonts.zoom, rect, color);
+        if self.state.key_focus == Some(ChromeHit::Zoom) {
+            self.f.stroke_rounded(
+                rect.inset(-1.0),
+                rect.height / 2.0 + 1.0,
+                2.0,
+                self.p.accent,
+            );
+        }
     }
 
     fn address_pill(&self, layout: &ChromeLayout) {
@@ -417,6 +591,12 @@ impl Ctx<'_> {
             f.stroke_rounded(pill.inset(1.0), radius::ADDRESS - 1.0, 2.0, p.accent);
         } else {
             f.stroke_rounded(pill.inset(0.5), radius::ADDRESS - 0.5, 1.0, p.input_ring);
+        }
+        if let Some(bookmarked) = s.bookmarked {
+            self.star(t.star, bookmarked);
+        }
+        if let (Some(rect), Some(percent)) = (t.zoom, s.zoom) {
+            self.zoom_chip(rect, percent);
         }
         let secondary = p.text_secondary.faded(self.dim);
         if s.url.is_empty() {

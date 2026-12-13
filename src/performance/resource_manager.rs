@@ -32,6 +32,11 @@ impl ResourceManager {
         &self.prefs
     }
 
+    /// Settings changed; the next tick plans with these.
+    pub fn set_preferences(&mut self, prefs: ResourcePreferences) {
+        self.prefs = prefs;
+    }
+
     pub fn pressure(&self) -> MemoryPressure {
         self.classifier.level()
     }
@@ -100,6 +105,7 @@ mod tests {
             is_pinned: false,
             is_audible: false,
             is_capturing: false,
+            is_downloading: false,
             loading_for: None,
             has_unsaved_input: false,
             can_restore: true,

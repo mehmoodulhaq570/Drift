@@ -1,0 +1,839 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta name="color-scheme" content="light dark">
+<title>Bookmarks</title>
+<style>
+  /* Tokens: docs/design/tokens.md (light / dark), as on drift://history. */
+  :root {
+    --page: #FFFFFF; --text: #16171A; --text2: #5A5E66; --tile: #F1F2F4; --line: rgba(0,0,0,0.07);
+    --hover: rgba(0,0,0,0.045); --accent: #5B5BF0; --accent-soft: #ECECFE; --on-soft: #3D3DC4;
+    --danger: #C42B1C; --input: #FFFFFF; --ring: rgba(0,0,0,0.12); --scrim: rgba(0,0,0,0.32);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #16171A; --text: #F3F4F6; --text2: #A6ABB3; --tile: #24262B; --line: rgba(255,255,255,0.07);
+      --hover: rgba(255,255,255,0.06); --accent: #8E8EFF; --accent-soft: rgba(142,142,255,0.16);
+      --on-soft: #B9B9FF; --danger: #FF6B5B; --input: #24262B; --ring: rgba(255,255,255,0.14);
+      --scrim: rgba(0,0,0,0.5);
+    }
+  }
+  html, body { margin: 0; background: var(--page); color: var(--text); }
+  body {
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 13px;
+    line-height: 18px; padding: 0 40px 40px; box-sizing: border-box; max-width: 1080px; margin: 0 auto;
+  }
+  header { position: sticky; top: 0; z-index: 2; background: var(--page); padding: 32px 0 12px; }
+  h1 {
+    margin: 0 0 16px; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  .tools { display: flex; gap: 8px; align-items: center; }
+  .search { position: relative; flex: 1; }
+  .search svg { position: absolute; left: 12px; top: 10px; width: 16px; height: 16px; color: var(--text2); }
+  input[type=search], input[type=text], select {
+    width: 100%; box-sizing: border-box; height: 36px; padding: 0 12px; border-radius: 8px;
+    border: none; outline: none; background: var(--input); color: var(--text); font: inherit; font-size: 14px;
+    box-shadow: 0 0 0 1px var(--ring);
+  }
+  #q { padding-left: 36px; border-radius: 18px; }
+  input:focus, select:focus { box-shadow: 0 0 0 2px var(--accent); }
+  input::placeholder { color: var(--text2); }
+  .selbar {
+    display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 6px 6px 6px 16px;
+    border-radius: 18px; background: var(--accent-soft); color: var(--on-soft); font-weight: 600;
+  }
+  .selbar[hidden] { display: none; }
+  .selbar span { flex: 1; }
+  button {
+    font: inherit; border: none; border-radius: 14px; height: 28px; padding: 0 14px; cursor: pointer;
+    background: transparent; color: inherit; white-space: nowrap;
+  }
+  button:hover { background: var(--hover); }
+  button.outline { box-shadow: 0 0 0 1px var(--ring); height: 36px; border-radius: 18px; }
+  button.primary { background: var(--accent); color: #FFFFFF; font-weight: 600; }
+  button.danger { background: var(--danger); color: #FFFFFF; font-weight: 600; }
+  button.primary:hover, button.danger:hover { filter: brightness(1.08); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .layout { display: grid; grid-template-columns: 240px 1fr; gap: 24px; align-items: start; }
+  nav { position: sticky; top: 140px; max-height: calc(100vh - 160px); overflow: auto; padding: 4px 0; }
+  nav ul { list-style: none; margin: 0; padding: 0; }
+  nav ul ul { padding-left: 16px; }
+  .tnode { display: flex; align-items: center; height: 32px; border-radius: 8px; }
+  .tnode:hover { background: var(--hover); }
+  .tnode.current { background: var(--accent-soft); color: var(--on-soft); font-weight: 600; }
+  .tnode.drop, .row.drop-in { box-shadow: inset 0 0 0 2px var(--accent); }
+  .chev { width: 24px; height: 24px; padding: 0; border-radius: 6px; color: var(--text2); flex: none; }
+  .chev svg { width: 10px; height: 10px; transition: transform 120ms; }
+  .chev[aria-expanded=true] svg { transform: rotate(90deg); }
+  .chev.leaf { visibility: hidden; }
+  .tname {
+    flex: 1; min-width: 0; text-align: left; padding: 0 8px 0 2px; height: 32px; border-radius: 8px;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .tname:hover { background: transparent; }
+  .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 0 8px; color: var(--text2); min-height: 28px; }
+  .crumbs button { padding: 0 8px; font-weight: 600; }
+  .crumbs button:last-of-type { color: var(--text); }
+  .crumbs .count { margin-left: auto; font-weight: normal; }
+  #list { list-style: none; margin: 0; padding: 0; }
+  .row {
+    position: relative; display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 4px 0 8px;
+    border-radius: 8px;
+  }
+  .row:hover, .row:focus-within { background: var(--hover); }
+  .row.selected { background: var(--accent-soft); }
+  .row.dragging { opacity: 0.4; }
+  .row.drop-before::before, .row.drop-after::after {
+    content: ''; position: absolute; left: 8px; right: 8px; height: 2px; background: var(--accent); border-radius: 1px;
+  }
+  .row.drop-before::before { top: -1px; }
+  .row.drop-after::after { bottom: -1px; }
+  .slot { position: relative; width: 16px; height: 16px; flex: none; }
+  .slot img, .slot .letter, .slot svg { position: absolute; inset: 0; width: 16px; height: 16px; border-radius: 4px; }
+  .slot svg { color: var(--text2); border-radius: 0; }
+  .letter {
+    display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--on-soft);
+    font-size: 10px; font-weight: 600; text-transform: uppercase; line-height: 1;
+  }
+  .slot input {
+    position: absolute; inset: -2px; width: 20px; height: 20px; margin: 0; opacity: 0; accent-color: var(--accent);
+    cursor: pointer;
+  }
+  /* The checkbox takes the icon's place on hover, on focus and while selecting. */
+  .row:hover .slot input, .row:focus-within .slot input, .selecting .slot input { opacity: 1; }
+  .row:hover .slot :is(img, .letter, svg), .row:focus-within .slot :is(img, .letter, svg),
+  .selecting .slot :is(img, .letter, svg) { visibility: hidden; }
+  .link {
+    flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; color: inherit; text-decoration: none;
+    border-radius: 4px; height: auto; padding: 0; text-align: left;
+  }
+  button.link:hover { background: transparent; }
+  .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+  .host { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 10000 auto; }
+  .link:hover .title { text-decoration: underline; }
+  .act {
+    width: 28px; padding: 0; display: flex; align-items: center; justify-content: center; color: var(--text2);
+    visibility: hidden; flex: none;
+  }
+  .act svg { width: 14px; height: 14px; }
+  .row:hover .act, .row:focus-within .act { visibility: visible; }
+  .status { color: var(--text2); text-align: center; padding: 48px 0; margin: 0; }
+  .status[hidden] { display: none; }
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 16px; border-radius: 8px;
+    background: var(--text); color: var(--page); box-shadow: 0 4px 16px rgba(0,0,0,0.2); max-width: 80vw;
+  }
+  .toast[hidden] { display: none; }
+  dialog {
+    border: none; border-radius: 12px; padding: 24px; width: 420px; max-width: calc(100vw - 48px);
+    background: var(--page); color: var(--text); box-shadow: 0 8px 32px rgba(0,0,0,0.28), 0 0 0 1px var(--line);
+  }
+  dialog::backdrop { background: var(--scrim); }
+  dialog h2 { margin: 0 0 16px; font-size: 20px; line-height: 28px; font-weight: 600; }
+  dialog p { margin: 0 0 16px; }
+  dialog label { display: block; margin-bottom: 12px; color: var(--text2); }
+  dialog label > :is(input, select) { margin-top: 4px; color: var(--text); }
+  dialog label[hidden] { display: none; }
+  .error { color: var(--danger); min-height: 18px; margin: 0 0 8px; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  .actions button { height: 32px; border-radius: 16px; }
+  .cancel { box-shadow: 0 0 0 1px var(--ring); }
+  @media (max-width: 720px) {
+    body { padding: 0 16px 24px; }
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; max-height: none; }
+    .host { display: none; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Bookmarks</h1>
+    <div class="tools">
+      <div class="search">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.75"/><path d="M10.5 10.5L14 14"/>
+        </svg>
+        <input id="q" type="search" placeholder="Search bookmarks" aria-label="Search bookmarks" autocomplete="off" spellcheck="false" autofocus>
+      </div>
+      <button id="add-page" class="outline" type="button">Add bookmark</button>
+      <button id="add-folder" class="outline" type="button">Add folder</button>
+    </div>
+    <div id="bar" class="selbar" hidden>
+      <span id="count" aria-live="polite"></span>
+      <button id="cancel" type="button">Cancel</button>
+      <button id="delete" class="danger" type="button">Delete</button>
+    </div>
+  </header>
+  <div class="layout">
+    <nav aria-label="Folders"><ul id="tree"></ul></nav>
+    <main>
+      <div id="crumbs" class="crumbs"></div>
+      <ul id="list" aria-labelledby="crumbs"></ul>
+      <p id="status" class="status" aria-live="polite">Loading…</p>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <dialog id="edit" aria-labelledby="edit-title">
+    <form id="edit-form" method="dialog">
+      <h2 id="edit-title"></h2>
+      <label>Name <input id="f-name" type="text" autocomplete="off" spellcheck="false" maxlength="1024"></label>
+      <label id="f-url-row">URL <input id="f-url" type="text" autocomplete="off" spellcheck="false" maxlength="8192"></label>
+      <label>Folder <select id="f-folder"></select></label>
+      <p id="edit-error" class="error" aria-live="polite"></p>
+      <div class="actions">
+        <button class="cancel" type="button" id="edit-cancel">Cancel</button>
+        <button class="primary" type="submit" id="edit-save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Delete?</h2>
+    <p id="confirm-text"></p>
+    <div class="actions">
+      <button class="cancel" type="button" id="confirm-cancel">Cancel</button>
+      <button class="danger" type="button" id="confirm-ok">Delete</button>
+    </div>
+  </dialog>
+<script>
+  'use strict';
+  // The tree comes from Drift (src/ui/bookmarks_page.rs) when the page asks and after every
+  // change, from here or elsewhere (star, bar). Changes go to Drift with postMessage (ADR 0011);
+  // the page never changes its copy itself, it waits for the new tree.
+  if (window.top !== window.self) throw new Error('drift://bookmarks can only be opened as a page');
+  const webview = window.chrome && window.chrome.webview;
+  const $ = (id) => document.getElementById(id);
+  const list = $('list'), treeEl = $('tree'), status = $('status'), bar = $('bar'), q = $('q');
+  const BAR = 1, OTHER = 2;
+  const MAX_RESULTS = 1000, ICON_BATCH = 500, ANSWER_MS = 4000;
+
+  const ICON_FOLDER = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 4.25v8a1 1 0 001 1h10.5a1 1 0 001-1v-6.5a1 1 0 00-1-1H8L6.5 3.25H2.75a1 1 0 00-1 1z"/></svg>';
+  const ICON_EDIT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M10.5 2.5l3 3-8 8H2.5v-3z"/></svg>';
+  const ICON_DELETE = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>';
+  const ICON_CHEV = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 1.5L7 5 3.5 8.5"/></svg>';
+
+  let tree = null;               // { bar, other } as Drift sent it
+  const byId = new Map();        // id → { node, parent (id or null), depth }
+  let current = BAR;             // the folder shown when not searching
+  const expanded = new Set([BAR, OTHER]);
+  const selected = new Set();    // ids
+  let lastPicked = null;
+  let focusAfter = null;         // { id } or { index } to focus after the next render
+  const icons = new Map();       // host → data URL, or null if Drift has none
+  let iconRequest = 0;
+  let waiting = null;            // the edit dialog's change, until Drift answers
+  let dragId = null;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function send(message) {
+    if (webview) webview.postMessage(message);
+  }
+
+  let toastTimer = 0;
+  function toast(text) {
+    const t = $('toast');
+    t.textContent = text;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
+  }
+
+  // ---- The tree ---------------------------------------------------------------------------
+
+  function index() {
+    byId.clear();
+    const walk = (node, parent, depth) => {
+      byId.set(node.id, { node, parent, depth });
+      if (node.children) node.children.forEach((c) => walk(c, node.id, depth + 1));
+    };
+    walk(tree.bar, null, 0);
+    walk(tree.other, null, 0);
+  }
+
+  const isFolder = (node) => Array.isArray(node.children);
+  const nameOf = (node) => node.title || (node.url || '').replace(/^[a-z]+:\/\//i, '');
+
+  function hostOf(url) {
+    try { return new URL(url).hostname; } catch { return ''; }
+  }
+
+  function shortHost(host) {
+    return host.startsWith('www.') ? host.slice(4) : host;
+  }
+
+  /** Folder names from the root down to `id`, without the root's own chain past it. */
+  function pathOf(id) {
+    const names = [];
+    for (let at = id; at !== null && byId.has(at); at = byId.get(at).parent) names.unshift(at);
+    return names;
+  }
+
+  /** Every folder, depth-first, for the "Folder" list; never `skip` or anything inside it. */
+  function folders(skip) {
+    const out = [];
+    const walk = (node, depth) => {
+      if (!isFolder(node) || node.id === skip) return;
+      out.push({ node, depth });
+      node.children.forEach((c) => walk(c, depth + 1));
+    };
+    walk(tree.bar, 0);
+    walk(tree.other, 0);
+    return out;
+  }
+
+  // ---- Rendering --------------------------------------------------------------------------
+
+  function render() {
+    if (!byId.has(current) || !isFolder(byId.get(current).node)) current = BAR;
+    for (const id of Array.from(selected)) if (!byId.has(id)) selected.delete(id);
+    for (const id of pathOf(current)) expanded.add(id);
+    renderTree();
+    renderList();
+    requestIcons();
+  }
+
+  function renderTree() {
+    treeEl.replaceChildren(treeItem(tree.bar), treeItem(tree.other));
+  }
+
+  function treeItem(node) {
+    const li = el('li');
+    const row = el('div', 'tnode');
+    row.dataset.id = node.id;
+    if (node.id === current && !q.value.trim()) row.classList.add('current');
+    const subfolders = node.children.filter(isFolder);
+    const chev = el('button', 'chev');
+    chev.type = 'button';
+    chev.innerHTML = ICON_CHEV;
+    if (subfolders.length === 0) {
+      chev.classList.add('leaf');
+      chev.tabIndex = -1;
+      chev.setAttribute('aria-hidden', 'true');
+    } else {
+      const open = expanded.has(node.id);
+      chev.setAttribute('aria-expanded', String(open));
+      chev.setAttribute('aria-label', (open ? 'Collapse ' : 'Expand ') + nameOf(node));
+      chev.addEventListener('click', () => {
+        if (expanded.has(node.id)) expanded.delete(node.id); else expanded.add(node.id);
+        focusAfter = { tree: node.id };
+        renderTree();
+        restoreFocus();
+      });
+    }
+    const name = el('button', 'tname', nameOf(node));
+    name.type = 'button';
+    name.title = nameOf(node);
+    if (node.id === current) name.setAttribute('aria-current', 'true');
+    name.addEventListener('click', () => showFolder(node.id));
+    row.append(chev, name);
+    dropTarget(row, () => ({ parent: node.id, index: Number.MAX_SAFE_INTEGER }));
+    li.append(row);
+    if (subfolders.length > 0 && expanded.has(node.id)) {
+      const ul = el('ul');
+      subfolders.forEach((f) => ul.append(treeItem(f)));
+      li.append(ul);
+    }
+    return li;
+  }
+
+  function showFolder(id) {
+    current = id;
+    if (q.value) q.value = '';
+    clearSelection();
+    render();
+  }
+
+  function renderCrumbs(searching, count) {
+    const crumbs = $('crumbs');
+    crumbs.replaceChildren();
+    if (searching) {
+      crumbs.append(el('span', '', count === 1 ? '1 result' : count + ' results'));
+      return;
+    }
+    pathOf(current).forEach((id, i) => {
+      if (i > 0) crumbs.append(el('span', '', '›'));
+      const b = el('button', '', nameOf(byId.get(id).node));
+      b.type = 'button';
+      b.addEventListener('click', () => showFolder(id));
+      dropTarget(b, () => ({ parent: id, index: Number.MAX_SAFE_INTEGER }));
+      crumbs.append(b);
+    });
+    crumbs.append(el('span', 'count', count === 1 ? '1 item' : count + ' items'));
+  }
+
+  function matches() {
+    const words = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const out = [];
+    for (const { node, parent } of byId.values()) {
+      if (parent === null) continue;
+      const text = (node.title + ' ' + (node.url || '')).toLowerCase();
+      if (words.every((w) => text.includes(w))) out.push(node);
+    }
+    return out;
+  }
+
+  function renderList() {
+    const searching = q.value.trim() !== '';
+    const nodes = searching ? matches() : byId.get(current).node.children;
+    renderCrumbs(searching, nodes.length);
+    list.replaceChildren(...nodes.slice(0, MAX_RESULTS).map((node) => row(node, searching)));
+    status.hidden = nodes.length > 0;
+    if (nodes.length === 0) {
+      status.textContent = searching
+        ? 'No bookmarks match “' + q.value.trim() + '”.'
+        : 'This folder is empty.';
+    }
+    updateSelection();
+    restoreFocus();
+  }
+
+  function iconFor(node) {
+    if (isFolder(node)) {
+      const span = el('span');
+      span.innerHTML = ICON_FOLDER;
+      return span.firstChild;
+    }
+    const host = hostOf(node.url);
+    const letter = () => el('span', 'letter', shortHost(host).charAt(0) || '•');
+    const data = icons.get(host);
+    if (!data) return letter();
+    const img = el('img');
+    img.alt = '';
+    img.src = data;
+    img.onerror = () => img.replaceWith(letter());
+    return img;
+  }
+
+  function row(node, searching) {
+    const name = nameOf(node);
+    const li = el('li', 'row');
+    li.dataset.id = node.id;
+    li.draggable = true;
+    if (selected.has(node.id)) li.classList.add('selected');
+
+    const slot = el('span', 'slot');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = selected.has(node.id);
+    box.setAttribute('aria-label', 'Select ' + name);
+    box.addEventListener('click', (e) => pick(node.id, box.checked, e.shiftKey));
+    slot.append(iconFor(node), box);
+
+    // In search results the second column is the folder; otherwise the site or the count.
+    const where = searching
+      ? pathOf(byId.get(node.id).parent).map((id) => nameOf(byId.get(id).node)).join(' › ')
+      : isFolder(node)
+        ? (node.children.length === 1 ? '1 item' : node.children.length + ' items')
+        : shortHost(hostOf(node.url));
+
+    let link;
+    if (isFolder(node)) {
+      link = el('button', 'link');
+      link.type = 'button';
+      link.addEventListener('click', () => showFolder(node.id));
+    } else {
+      link = el('a', 'link');
+      link.href = node.url;
+      link.title = node.url;
+      if (/^file:/i.test(node.url)) {
+        // Web pages may not open local files; Drift opens them for the page.
+        const open = (e, newTab) => { e.preventDefault(); send({ type: 'open', url: node.url, newTab }); };
+        link.addEventListener('click', (e) => open(e, e.ctrlKey || e.metaKey));
+        link.addEventListener('auxclick', (e) => { if (e.button === 1) open(e, true); });
+      }
+    }
+    link.draggable = false;
+    link.append(el('span', 'title', name), el('span', 'host', where));
+
+    const edit = el('button', 'act');
+    edit.type = 'button';
+    edit.title = 'Edit';
+    edit.setAttribute('aria-label', 'Edit ' + name);
+    edit.innerHTML = ICON_EDIT;
+    edit.addEventListener('click', () => openEditor({ node }));
+
+    const remove = el('button', 'act');
+    remove.type = 'button';
+    remove.title = 'Delete';
+    remove.setAttribute('aria-label', 'Delete ' + name);
+    remove.innerHTML = ICON_DELETE;
+    remove.addEventListener('click', () => deleteIds([node.id]));
+
+    li.append(slot, link, edit, remove);
+    li.addEventListener('keydown', (e) => {
+      if (e.target === box) return;
+      if (e.key === 'Delete') { e.preventDefault(); deleteIds([node.id]); }
+      else if (e.key === 'F2') { e.preventDefault(); openEditor({ node }); }
+      else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !searching) {
+        e.preventDefault();
+        const siblings = byId.get(byId.get(node.id).parent).node.children;
+        const at = siblings.findIndex((c) => c.id === node.id);
+        const to = at + (e.key === 'ArrowUp' ? -1 : 1);
+        if (to >= 0 && to < siblings.length) {
+          focusAfter = { id: node.id };
+          send({ type: 'move', id: node.id, parent: byId.get(node.id).parent, index: to });
+        }
+      }
+    });
+
+    li.addEventListener('dragstart', (e) => {
+      dragId = node.id;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', node.url || name);
+      li.classList.add('dragging');
+    });
+    li.addEventListener('dragend', () => { dragId = null; li.classList.remove('dragging'); clearDropMarks(); });
+    if (!searching) {
+      dropTarget(li, (e) => {
+        const r = li.getBoundingClientRect();
+        const y = (e.clientY - r.top) / r.height;
+        if (isFolder(node) && y > 0.25 && y < 0.75) return { parent: node.id, index: Number.MAX_SAFE_INTEGER, mark: 'drop-in' };
+        return { before: node.id, after: y >= 0.5, mark: y >= 0.5 ? 'drop-after' : 'drop-before' };
+      });
+    }
+    return li;
+  }
+
+  // ---- Focus --------------------------------------------------------------------------------
+
+  function restoreFocus() {
+    const f = focusAfter;
+    if (!f) return;
+    let target = null;
+    if (f.tree !== undefined) {
+      target = treeEl.querySelector('.tnode[data-id="' + f.tree + '"] .chev');
+    } else if (f.id !== undefined) {
+      target = list.querySelector('.row[data-id="' + f.id + '"] .link');
+    } else if (f.index !== undefined) {
+      const rows = list.querySelectorAll('.row .link');
+      target = rows[Math.min(f.index, rows.length - 1)] || null;
+    }
+    if (f.tree === undefined && !target) target = q;
+    if (target) { target.focus(); focusAfter = null; }
+  }
+
+  // ---- Selection ------------------------------------------------------------------------------
+
+  function rowIds() {
+    return Array.from(list.querySelectorAll('.row')).map((r) => Number(r.dataset.id));
+  }
+
+  function setPicked(id, on) {
+    if (on) selected.add(id); else selected.delete(id);
+    const r = list.querySelector('.row[data-id="' + id + '"]');
+    if (r) { r.classList.toggle('selected', on); r.querySelector('input').checked = on; }
+  }
+
+  function pick(id, on, range) {
+    const ids = rowIds();
+    if (range && lastPicked !== null && ids.includes(lastPicked)) {
+      const [a, b] = [ids.indexOf(lastPicked), ids.indexOf(id)].sort((x, y) => x - y);
+      ids.slice(a, b + 1).forEach((i) => setPicked(i, on));
+    } else {
+      setPicked(id, on);
+    }
+    lastPicked = id;
+    updateSelection();
+  }
+
+  function clearSelection() {
+    selected.clear();
+    lastPicked = null;
+  }
+
+  function updateSelection() {
+    const n = selected.size;
+    bar.hidden = n === 0;
+    list.classList.toggle('selecting', n > 0);
+    $('count').textContent = n === 1 ? '1 selected' : n + ' selected';
+  }
+
+  $('cancel').addEventListener('click', () => {
+    Array.from(selected).forEach((id) => setPicked(id, false));
+    updateSelection();
+  });
+  $('delete').addEventListener('click', () => deleteIds(Array.from(selected)));
+
+  // ---- Delete -----------------------------------------------------------------------------------
+
+  /** Pages inside these folders, counted once. */
+  function pagesIn(ids) {
+    let n = 0;
+    const walk = (node) => { if (isFolder(node)) node.children.forEach(walk); else n += 1; };
+    ids.forEach((id) => byId.has(id) && walk(byId.get(id).node));
+    return n;
+  }
+
+  function deleteIds(ids) {
+    ids = ids.filter((id) => byId.has(id) && byId.get(id).parent !== null);
+    if (ids.length === 0) return;
+    const go = () => {
+      const at = rowIds().indexOf(ids[0]);
+      focusAfter = { index: Math.max(at, 0) };
+      ids.forEach((id) => selected.delete(id));
+      send({ type: 'delete', ids });
+    };
+    // There's no undo: one page goes at once, anything bigger is confirmed.
+    const one = ids.length === 1 ? byId.get(ids[0]).node : null;
+    if (one && !isFolder(one)) { go(); return; }
+    if (one && one.children.length === 0) { go(); return; }
+    const pages = pagesIn(ids);
+    $('confirm-title').textContent = one ? 'Delete “' + nameOf(one) + '”?' : 'Delete ' + ids.length + ' items?';
+    $('confirm-text').textContent = pages === 0
+      ? 'This can’t be undone.'
+      : (pages === 1 ? '1 bookmark' : pages + ' bookmarks') + ' will be deleted. This can’t be undone.';
+    confirmThen(go);
+  }
+
+  let confirmed = null;
+  function confirmThen(action) {
+    confirmed = action;
+    $('confirm').showModal();
+    $('confirm-cancel').focus();
+  }
+  $('confirm-ok').addEventListener('click', () => {
+    $('confirm').close();
+    const action = confirmed;
+    confirmed = null;
+    if (action) action();
+  });
+  $('confirm-cancel').addEventListener('click', () => $('confirm').close());
+  $('confirm').addEventListener('close', () => { confirmed = null; });
+
+  // ---- Add and edit -------------------------------------------------------------------------------
+
+  let editing = null;   // { node } to edit, or { kind: 'page' | 'folder' } to add
+  let opener = null;
+
+  function openEditor(what) {
+    if (!tree) return;
+    editing = what;
+    opener = document.activeElement;
+    const node = what.node;
+    const folder = node ? isFolder(node) : what.kind === 'folder';
+    $('edit-title').textContent = node
+      ? (folder ? 'Edit folder' : 'Edit bookmark')
+      : (folder ? 'Add folder' : 'Add bookmark');
+    $('f-name').value = node ? node.title : '';
+    $('f-url').value = node && !folder ? node.url : '';
+    $('f-url-row').hidden = folder;
+    $('f-url').required = !folder;
+    $('f-name').required = folder;
+    const parent = node ? byId.get(node.id).parent : (q.value.trim() ? BAR : current);
+    const select = $('f-folder');
+    select.replaceChildren(...folders(folder && node ? node.id : null).map(({ node: f, depth }) => {
+      const option = el('option', '', ' '.repeat(depth) + nameOf(f));
+      option.value = f.id;
+      option.selected = f.id === parent;
+      return option;
+    }));
+    $('edit-error').textContent = '';
+    $('edit-save').disabled = false;
+    $('edit').showModal();
+    (folder || node ? $('f-name') : $('f-url')).focus();
+  }
+
+  function closeEditor() {
+    clearTimeout(waiting && waiting.timer);
+    waiting = null;
+    if ($('edit').open) $('edit').close();
+  }
+
+  $('edit').addEventListener('close', () => {
+    clearTimeout(waiting && waiting.timer);
+    waiting = null;
+    editing = null;
+    if (opener && opener.isConnected) opener.focus();
+  });
+  $('edit-cancel').addEventListener('click', closeEditor);
+  $('add-page').addEventListener('click', () => openEditor({ kind: 'page' }));
+  $('add-folder').addEventListener('click', () => openEditor({ kind: 'folder' }));
+
+  $('edit-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!editing || !tree) return;
+    const node = editing.node;
+    const folder = node ? isFolder(node) : editing.kind === 'folder';
+    const name = $('f-name').value.trim();
+    const url = $('f-url').value.trim();
+    const parent = Number($('f-folder').value);
+    if (!folder && (url === '' || /\s/.test(url))) {
+      $('edit-error').textContent = 'Enter a web address, such as example.com.';
+      $('f-url').focus();
+      return;
+    }
+    if (folder && name === '') {
+      $('edit-error').textContent = 'Enter a name.';
+      $('f-name').focus();
+      return;
+    }
+    const messages = [];
+    if (!node) {
+      messages.push(folder
+        ? { type: 'addFolder', parent, title: name }
+        : { type: 'add', parent, title: name, url });
+    } else {
+      const title = name || url;
+      const newUrl = !folder && url !== node.url ? url : null;
+      if (title !== node.title || newUrl !== null) messages.push({ type: 'edit', id: node.id, title, url: newUrl });
+      if (parent !== byId.get(node.id).parent) {
+        messages.push({ type: 'move', id: node.id, parent, index: Number.MAX_SAFE_INTEGER });
+      }
+      focusAfter = { id: node.id };
+    }
+    if (messages.length === 0) { closeEditor(); return; }
+    // Drift answers an address it can't bookmark with "rejected", anything else with a new tree.
+    $('edit-save').disabled = true;
+    waiting = {
+      timer: setTimeout(() => {
+        $('edit-error').textContent = 'Drift didn’t answer. Try again.';
+        $('edit-save').disabled = false;
+        waiting = null;
+      }, ANSWER_MS),
+    };
+    messages.forEach(send);
+  });
+
+  // ---- Drag and drop ------------------------------------------------------------------------------
+
+  function clearDropMarks() {
+    document.querySelectorAll('.drop, .drop-in, .drop-before, .drop-after')
+      .forEach((n) => n.classList.remove('drop', 'drop-in', 'drop-before', 'drop-after'));
+  }
+
+  /** Where a drop on `before`/`after` a row puts the dragged item, as Drift counts it. */
+  function placeNear(targetId, after) {
+    const parent = byId.get(targetId).parent;
+    const others = byId.get(parent).node.children.filter((c) => c.id !== dragId);
+    const at = others.findIndex((c) => c.id === targetId);
+    return { parent, index: at + (after ? 1 : 0) };
+  }
+
+  function allowed(spot) {
+    if (dragId === null || !byId.has(dragId)) return false;
+    // A folder can't go into itself or anything inside it (Drift refuses it too).
+    return !pathOf(spot.parent).includes(dragId);
+  }
+
+  function dropTarget(node, where) {
+    const resolve = (e) => {
+      const w = where(e);
+      if (w.before !== undefined) {
+        if (w.before === dragId) return null;
+        return Object.assign(placeNear(w.before, w.after), { mark: w.mark });
+      }
+      return w;
+    };
+    node.addEventListener('dragover', (e) => {
+      if (dragId === null) return;
+      const spot = resolve(e);
+      if (!spot || !allowed(spot)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      clearDropMarks();
+      node.classList.add(spot.mark || 'drop');
+    });
+    node.addEventListener('dragleave', () => node.classList.remove('drop', 'drop-in', 'drop-before', 'drop-after'));
+    node.addEventListener('drop', (e) => {
+      const spot = dragId !== null && resolve(e);
+      clearDropMarks();
+      if (!spot || !allowed(spot)) return;
+      e.preventDefault();
+      focusAfter = { id: dragId };
+      send({ type: 'move', id: dragId, parent: spot.parent, index: spot.index });
+    });
+  }
+
+  // ---- Icons ----------------------------------------------------------------------------------------
+
+  function requestIcons() {
+    const hosts = new Set();
+    list.querySelectorAll('.row .link[href]').forEach((a) => {
+      const host = hostOf(a.href);
+      if (host && !icons.has(host)) hosts.add(host);
+    });
+    const all = Array.from(hosts);
+    for (let i = 0; i < all.length; i += ICON_BATCH) {
+      const batch = all.slice(i, i + ICON_BATCH);
+      batch.forEach((h) => icons.set(h, null));   // asked; null until an icon arrives
+      iconRequest += 1;
+      send({ type: 'icons', id: iconRequest, hosts: batch });
+    }
+  }
+
+  function applyIcons(found) {
+    let any = false;
+    for (const [host, data] of Object.entries(found)) { icons.set(host, data); any = true; }
+    if (!any) return;
+    list.querySelectorAll('.row').forEach((r) => {
+      const node = byId.get(Number(r.dataset.id));
+      if (!node || isFolder(node.node)) return;
+      const host = hostOf(node.node.url);
+      const slot = r.querySelector('.slot');
+      if (found[host] && slot.firstChild.tagName !== 'IMG') slot.firstChild.replaceWith(iconFor(node.node));
+    });
+  }
+
+  // ---- Search and messages ------------------------------------------------------------------------
+
+  let debounce = 0;
+  q.addEventListener('input', () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => { clearSelection(); if (tree) render(); }, 100);
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && selected.size > 0 && !document.querySelector('dialog[open]')) {
+      e.preventDefault();
+      $('cancel').click();
+    }
+  });
+
+  if (webview) {
+    webview.addEventListener('message', (event) => {
+      const m = event.data;
+      if (m.type === 'tree') {
+        tree = { bar: m.bar, other: m.other };
+        index();
+        if (waiting) closeEditor();
+        render();
+      } else if (m.type === 'icons') {
+        applyIcons(m.icons);
+      } else if (m.type === 'rejected') {
+        if (waiting) {
+          clearTimeout(waiting.timer);
+          waiting = null;
+          $('edit-save').disabled = false;
+          $('edit-error').textContent = 'That address can’t be bookmarked. Use a web address, such as example.com.';
+          $('f-url').focus();
+        } else {
+          toast('That address can’t be bookmarked.');
+        }
+      } else if (m.type === 'unavailable') {
+        tree = null;
+        treeEl.replaceChildren();
+        list.replaceChildren();
+        $('crumbs').replaceChildren();
+        status.hidden = false;
+        status.textContent = 'Bookmarks aren’t available right now.';
+      }
+    });
+    send({ type: 'tree' });
+  } else {
+    status.textContent = 'Open this page in Drift to see your bookmarks.';
+  }
+</script>
+</body>
+</html>

@@ -1,5 +1,6 @@
-//! `%LOCALAPPDATA%\Drift\settings.toml`: user preferences, hand-editable until the settings page
-//! exists. Missing keys fall back to defaults; an unreadable file is kept as `.bad` and replaced.
+//! `%LOCALAPPDATA%\Drift\settings.toml`: user preferences, changed on `drift://settings` or by hand
+//! while Drift is closed. Missing keys fall back to defaults; an unreadable file is kept as `.bad`
+//! and replaced.
 
 use std::{
     io,
@@ -9,16 +10,44 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::models::ResourcePreferences;
+use crate::models::{ResourcePreferences, SearchProvider, Startup, Theme};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Plain values come before the tables: TOML can't put them after one.
+    pub startup: Startup,
+    pub theme: Theme,
+    pub search_engine: SearchProvider,
+    pub show_bookmark_bar: bool,
+    /// Where downloads are saved; not set means the Windows Downloads folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_folder: Option<PathBuf>,
     pub resource_preferences: ResourcePreferences,
 }
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            startup: Startup::default(),
+            theme: Theme::default(),
+            search_engine: SearchProvider::default(),
+            show_bookmark_bar: true,
+            download_folder: None,
+            resource_preferences: ResourcePreferences::default(),
+        }
+    }
+}
+
 const HEADER: &str = "\
-# Drift settings. Edit while Drift is closed.
+# Drift settings, also on drift://settings. Edit while Drift is closed: Drift writes this file when a
+# setting changes.
+#
+# startup = \"restore\" (default) | \"new_tab\"
+# theme = \"system\" (default) | \"light\" | \"dark\"
+# search_engine = \"google\" (default) | \"bing\" | \"duck_duck_go\"
+# show_bookmark_bar = true | false   (Ctrl+Shift+B)
+# download_folder = 'D:\\Downloads'  (not set: the Windows Downloads folder)
 #
 # [resource_preferences]
 # mode = \"performance\" | \"balanced\" (default) | \"memory_saver\"
@@ -86,6 +115,7 @@ mod tests {
         let s = parse("").unwrap();
         assert_eq!(s, Settings::default());
         assert_eq!(s.resource_preferences.mode, ResourceMode::Balanced);
+        assert!(s.show_bookmark_bar);
     }
 
     #[test]
@@ -103,6 +133,22 @@ mod tests {
         // Unspecified keys keep their defaults.
         assert!(s.resource_preferences.automatic_tab_suspension);
         assert!(s.resource_preferences.protect_audio_tabs);
+    }
+
+    #[test]
+    fn reads_general_settings_and_old_files_without_them() {
+        let s =
+            parse("startup = \"new_tab\"\ntheme = \"dark\"\nsearch_engine = \"duck_duck_go\"\n")
+                .unwrap();
+        assert_eq!(s.startup, Startup::NewTab);
+        assert_eq!(s.theme, Theme::Dark);
+        assert_eq!(s.search_engine, SearchProvider::DuckDuckGo);
+        let old = parse("show_bookmark_bar = false").unwrap();
+        assert_eq!(
+            (old.startup, old.theme, old.search_engine),
+            (Startup::Restore, Theme::System, SearchProvider::Google)
+        );
+        assert!(parse("theme = \"pink\"").is_err());
     }
 
     #[test]
@@ -134,10 +180,14 @@ mod tests {
         let path = dir.join("settings.toml");
         let mut s = Settings::default();
         s.resource_preferences.mode = ResourceMode::Performance;
+        s.show_bookmark_bar = false;
+        save(&path, &s).unwrap();
+        assert_eq!(load_or_create(&path), s);
+        s.download_folder = Some(PathBuf::from(r"D:\Downloads\ünï"));
         save(&path, &s).unwrap();
         assert_eq!(load_or_create(&path), s);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.starts_with("# Drift settings."));
+        assert!(text.starts_with("# Drift settings"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

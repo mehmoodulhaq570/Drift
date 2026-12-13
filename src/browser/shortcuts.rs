@@ -8,20 +8,32 @@ use crate::models::{KeyChord, KeyDisposition};
 mod vk {
     pub const TAB: u32 = 0x09;
     pub const ESCAPE: u32 = 0x1B;
+    pub const B: u32 = 0x42;
     pub const PAGE_UP: u32 = 0x21;
     pub const PAGE_DOWN: u32 = 0x22;
     pub const LEFT: u32 = 0x25;
     pub const RIGHT: u32 = 0x27;
+    pub const DIGIT_0: u32 = 0x30;
     pub const DIGIT_1: u32 = 0x31;
     pub const DIGIT_9: u32 = 0x39;
     pub const D: u32 = 0x44;
     pub const F: u32 = 0x46;
+    pub const H: u32 = 0x48;
     pub const L: u32 = 0x4C;
+    pub const O: u32 = 0x4F;
+    pub const J: u32 = 0x4A;
     pub const R: u32 = 0x52;
     pub const T: u32 = 0x54;
     pub const W: u32 = 0x57;
+    pub const NUMPAD_0: u32 = 0x60;
     pub const NUMPAD_1: u32 = 0x61;
     pub const NUMPAD_9: u32 = 0x69;
+    pub const ADD: u32 = 0x6B;
+    pub const SUBTRACT: u32 = 0x6D;
+    pub const P: u32 = 0x50;
+    /// `=`/`+` and `-`/`_` on the main keyboard (US layout; other layouts map their own keys).
+    pub const OEM_PLUS: u32 = 0xBB;
+    pub const OEM_MINUS: u32 = 0xBD;
     pub const F4: u32 = 0x73;
     pub const F5: u32 = 0x74;
     pub const F6: u32 = 0x75;
@@ -55,6 +67,11 @@ pub fn command_for(chord: KeyChord) -> Option<Command> {
         (RIGHT, false, false, true) | (BROWSER_FORWARD, ..) => Command::Forward,
         (ESCAPE, false, false, false) => Command::Stop,
         (T, true, false, false) => Command::NewTab,
+        (H, true, false, false) => Command::OpenHistory,
+        (D, true, false, false) => Command::ToggleBookmark,
+        (B, true, true, false) => Command::ToggleBookmarkBar,
+        (O, true, true, false) => Command::OpenBookmarks,
+        (J, true, false, false) => Command::OpenDownloads,
         (T, true, true, false) => Command::ReopenClosedTab,
         (W, true, false, false) | (F4, true, false, false) => Command::CloseActiveTab,
         (TAB, true, false, false) | (PAGE_DOWN, true, false, false) => Command::CycleTab(1),
@@ -64,15 +81,24 @@ pub fn command_for(chord: KeyChord) -> Option<Command> {
         (NUMPAD_1..NUMPAD_9, true, false, false) => Command::SelectTab((key - NUMPAD_1) as usize),
         (F11, false, false, false) => Command::ToggleFullscreen,
         (F, false, false, true) => Command::OpenMenu,
+        (F, true, false, false) => Command::Find,
+        (P, true, false, false) => Command::Print,
+        // Ctrl+= and Ctrl++ (Shift) both zoom in, as in other browsers.
+        (OEM_PLUS | ADD, true, _, false) => Command::ZoomIn,
+        (OEM_MINUS | SUBTRACT, true, false, false) => Command::ZoomOut,
+        (DIGIT_0 | NUMPAD_0, true, false, false) => Command::ZoomReset,
         _ => return None,
     };
     Some(command)
 }
 
 /// Esc stays visible to the page (closing a dialog must keep working); other shortcuts are ours.
+/// Ctrl+F and Ctrl+P go to the page, as in other browsers: web apps have their own find and print
+/// (online editors), and if the page doesn't use them the engine opens the same find bar and
+/// print preview Drift would (ADR 0012).
 pub fn disposition(chord: KeyChord) -> KeyDisposition {
     match command_for(chord) {
-        None => KeyDisposition::Ignore,
+        None | Some(Command::Find | Command::Print) => KeyDisposition::Ignore,
         Some(Command::Stop) => KeyDisposition::Notify,
         Some(_) => KeyDisposition::Consume,
     }
@@ -167,6 +193,46 @@ mod tests {
     }
 
     #[test]
+    fn find_print_and_zoom() {
+        let cases = [
+            (vk::F, false, Command::Find),
+            (vk::P, false, Command::Print),
+            (vk::OEM_PLUS, false, Command::ZoomIn),
+            (vk::OEM_PLUS, true, Command::ZoomIn),
+            (vk::ADD, false, Command::ZoomIn),
+            (vk::OEM_MINUS, false, Command::ZoomOut),
+            (vk::SUBTRACT, false, Command::ZoomOut),
+            (vk::DIGIT_0, false, Command::ZoomReset),
+            (vk::NUMPAD_0, false, Command::ZoomReset),
+        ];
+        for (key, shift, command) in cases {
+            assert_eq!(command_for(chord(key, true, shift, false)), Some(command));
+        }
+        // Without Ctrl they're typing; Ctrl+Shift+P and Ctrl+Shift+F aren't Drift's.
+        assert_eq!(command_for(chord(vk::OEM_PLUS, false, false, false)), None);
+        assert_eq!(command_for(chord(vk::P, true, true, false)), None);
+        assert_eq!(command_for(chord(vk::F, true, true, false)), None);
+    }
+
+    #[test]
+    fn page_shortcuts() {
+        assert_eq!(
+            command_for(chord(vk::H, true, false, false)),
+            Some(Command::OpenHistory)
+        );
+        assert_eq!(
+            command_for(chord(vk::O, true, true, false)),
+            Some(Command::OpenBookmarks)
+        );
+        assert_eq!(
+            command_for(chord(vk::J, true, false, false)),
+            Some(Command::OpenDownloads)
+        );
+        // Ctrl+O (open file) isn't Drift's yet: the page gets it.
+        assert_eq!(command_for(chord(vk::O, true, false, false)), None);
+    }
+
+    #[test]
     fn numbered_tabs() {
         assert_eq!(
             command_for(chord(vk::DIGIT_1, true, false, false)),
@@ -214,5 +280,16 @@ mod tests {
             disposition(chord(0x41, true, false, false)),
             KeyDisposition::Ignore
         ); // Ctrl+A
+        // The page's own find and print come first; zoom is Drift's (saved per site).
+        for key in [vk::F, vk::P] {
+            assert_eq!(
+                disposition(chord(key, true, false, false)),
+                KeyDisposition::Ignore
+            );
+        }
+        assert_eq!(
+            disposition(chord(vk::OEM_PLUS, true, false, false)),
+            KeyDisposition::Consume
+        );
     }
 }

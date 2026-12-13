@@ -1,4 +1,4 @@
-use crate::models::TabId;
+use crate::models::{DownloadId, TabId};
 
 /// Every user intent becomes a `Command`; the app executes it against state and the engine.
 /// Navigation commands apply to the active tab.
@@ -42,5 +42,41 @@ pub enum Command {
     ToggleFullscreen,
     /// Opens the app menu (⋯).
     OpenMenu,
+    /// Shows `drift://history`: switches to a tab already showing it, else opens one (Ctrl+H).
+    OpenHistory,
+    /// Shows `drift://bookmarks` the same way (Ctrl+Shift+O).
+    OpenBookmarks,
+    /// Shows `drift://settings` the same way.
+    OpenSettings,
+    /// Shows `drift://downloads` the same way (Ctrl+J).
+    OpenDownloads,
+    /// The toolbar's downloads button: shows or hides the downloads flyout.
+    ToggleDownloads,
+    PauseDownload(DownloadId),
+    ResumeDownload(DownloadId),
+    CancelDownload(DownloadId),
+    /// Opens a completed download's file (flyout).
+    OpenDownload(DownloadId),
+    /// Shows a download's file in its folder (flyout).
+    ShowDownload(DownloadId),
+    /// The star (Ctrl+D): bookmarks the active page on the bookmarks bar, or removes it if it
+    /// is bookmarked anywhere.
+    ToggleBookmark,
+    /// Opens a bookmark from the bar or its menus, in the active tab or a new one next to it.
+    OpenBookmark {
+        url: String,
+        new_tab: bool,
+    },
+    DeleteBookmark(i64),
+    /// Shows or hides the bookmarks bar (Ctrl+Shift+B).
+    ToggleBookmarkBar,
+    /// Page zoom of the active tab, saved for its site (Ctrl+Plus, Ctrl+Minus, Ctrl+0).
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    /// Opens the find bar on the active page (Ctrl+F).
+    Find,
+    /// Opens the print preview for the active page (Ctrl+P).
+    Print,
     Quit,
 }

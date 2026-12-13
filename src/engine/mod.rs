@@ -5,9 +5,12 @@
 pub mod fake;
 pub mod webview2;
 
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, path::Path, rc::Rc};
 
-use crate::models::{EngineProcess, KeyChord, LoadOutcome, Rect, TabId};
+use crate::models::{
+    DownloadError, DownloadId, DownloadState, EngineProcess, KeyChord, LoadOutcome, Rect, TabId,
+    Theme,
+};
 
 /// Operations Drift needs from a rendering engine. All calls happen on the UI thread;
 /// results of asynchronous work arrive later as [`EngineEvent`]s.
@@ -45,6 +48,21 @@ pub trait Engine {
     /// Wakes a suspended view; harmless if it isn't suspended.
     fn resume(&mut self, tab: TabId) -> Result<(), EngineError>;
     fn set_muted(&mut self, tab: TabId, muted: bool) -> Result<(), EngineError>;
+    /// Page zoom in percent. Not reliably reported back with `ZoomChanged` (ADR 0012).
+    fn set_zoom(&mut self, tab: TabId, percent: u16) -> Result<(), EngineError>;
+    /// Opens the engine's find bar on the page (Ctrl+F); harmless if it is already open.
+    fn find(&mut self, tab: TabId) -> Result<(), EngineError>;
+    /// Opens the engine's print preview for the page (Ctrl+P).
+    fn print(&mut self, tab: TabId) -> Result<(), EngineError>;
+    /// Light or dark for pages (`prefers-color-scheme`) and the engine's own UI, in all views,
+    /// also those created later.
+    fn set_color_scheme(&mut self, theme: Theme) -> Result<(), EngineError>;
+    /// Where downloads are saved from now on, in all views.
+    fn set_download_folder(&mut self, folder: &Path) -> Result<(), EngineError>;
+    /// Download controls; an unknown or finished download is an error.
+    fn pause_download(&mut self, id: DownloadId) -> Result<(), EngineError>;
+    fn resume_download(&mut self, id: DownloadId) -> Result<(), EngineError>;
+    fn cancel_download(&mut self, id: DownloadId) -> Result<(), EngineError>;
     /// Sends `json` to the page as a message event (Drift's internal pages), but only while the
     /// view is showing `expected_url`, so a page the user navigated to never receives it.
     /// Returns whether it was sent.
@@ -71,6 +89,8 @@ pub enum EngineError {
     NoView(TabId),
     #[error("the popup request is no longer pending")]
     UnknownRequest,
+    #[error("no running download {0:?}")]
+    UnknownDownload(DownloadId),
     #[error(transparent)]
     Platform(#[from] windows::core::Error),
 }
@@ -149,9 +169,45 @@ pub enum EngineEvent {
     },
     /// The whole engine process group died; every view is gone.
     BrowserProcessExited,
+    /// A message from the top-level document of one of Drift's internal pages
+    /// (`window.chrome.webview.postMessage`). Messages from other documents and from frames are
+    /// never passed on (ADR 0009). `source` is the document's URL, `json` the message.
+    PageMessage {
+        tab: TabId,
+        source: String,
+        json: String,
+    },
     KeyPressed {
         tab: TabId,
         chord: KeyChord,
+    },
+    /// The page zoom changed: Ctrl+wheel or a pinch in the page (sometimes also `set_zoom`).
+    ZoomChanged {
+        tab: TabId,
+        percent: u16,
+    },
+    /// A download started; the engine's own download UI is not shown (ADR 0014).
+    DownloadStarted {
+        tab: TabId,
+        id: DownloadId,
+        url: String,
+        /// Where the file is being saved.
+        path: String,
+        mime: String,
+        total: Option<u64>,
+    },
+    /// Bytes received so far; at most a few times a second.
+    DownloadProgress {
+        id: DownloadId,
+        received: u64,
+        total: Option<u64>,
+    },
+    DownloadChanged {
+        id: DownloadId,
+        state: DownloadState,
+        error: Option<DownloadError>,
+        can_resume: bool,
+        received: u64,
     },
 }
 

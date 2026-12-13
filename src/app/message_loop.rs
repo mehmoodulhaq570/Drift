@@ -29,6 +29,10 @@ pub const WM_APP_WINDOW_ACTIONS: u32 = WM_APP + 2;
 const WM_APP_FOCUS_CHANGED: u32 = WM_APP + 3;
 /// Posted by the monitor thread: "a new memory reading is ready".
 pub const WM_APP_MEMORY_SAMPLE: u32 = WM_APP + 4;
+/// The service worker queued replies (history page results).
+pub const WM_APP_SERVICE_REPLY: u32 = WM_APP + 5;
+/// The address field's text changed (`EN_CHANGE` arrives mid-update, from `SetWindowText`).
+const WM_APP_ADDRESS_EDITED: u32 = WM_APP + 6;
 /// Developer commands (see `App::on_dev_command`); ignored unless `DRIFT_DEV_COMMANDS=1`.
 const WM_APP_DEV: u32 = WM_APP + 10;
 
@@ -118,6 +122,11 @@ fn run_window_actions(hwnd: HWND) {
                     with_app(|app| app.on_menu_command(&menu, id));
                 }
             }
+            WindowAction::PickDownloadFolder(start) => {
+                if let Some(folder) = platform::shell::pick_folder(hwnd, start.as_deref()) {
+                    with_app(|app| app.on_download_folder_picked(folder));
+                }
+            }
             WindowAction::ToggleFullscreen => {
                 match with_app(App::take_fullscreen).flatten() {
                     Some(restore) => platform::window::exit_fullscreen(hwnd, &restore),
@@ -130,6 +139,73 @@ fn run_window_actions(hwnd: HWND) {
                 platform::window::invalidate(hwnd, None);
             }
         }
+    }
+}
+
+/// The address bar dropdown: shows rows, reports the mouse, never takes activation.
+/// The downloads flyout: like the dropdown, it never takes activation.
+pub(super) extern "system" fn flyout_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let (x, y) = platform::window::point_from_lparam(lparam);
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            with_app(|app| app.on_flyout_mouse(x, y, false));
+            platform::window::track_mouse_leave(hwnd, false);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_app(App::on_flyout_leave);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_app(|app| app.on_flyout_mouse(x, y, true));
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut painted = false;
+            platform::window::paint(hwnd, || painted = with_app(App::paint_flyout).is_some());
+            if !painted {
+                platform::window::invalidate(hwnd, None);
+            }
+            LRESULT(0)
+        }
+        _ => default(hwnd, msg, wparam, lparam),
+    }
+}
+
+pub(super) extern "system" fn popup_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let y = || platform::window::point_from_lparam(lparam).1;
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            with_app(|app| app.on_popup_mouse(y(), false));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_app(|app| app.on_popup_mouse(y(), true));
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut painted = false;
+            platform::window::paint(hwnd, || painted = with_app(App::paint_popup).is_some());
+            if !painted {
+                platform::window::invalidate(hwnd, None);
+            }
+            LRESULT(0)
+        }
+        _ => default(hwnd, msg, wparam, lparam),
     }
 }
 
@@ -201,7 +277,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if code == EN_SETFOCUS || code == EN_KILLFOCUS {
                 platform::window::post(hwnd, WM_APP_FOCUS_CHANGED);
+            } else if code == EN_CHANGE {
+                platform::window::post(hwnd, WM_APP_ADDRESS_EDITED);
             }
+            LRESULT(0)
+        }
+        WM_APP_ADDRESS_EDITED => {
+            with_app(App::on_address_edited);
             LRESULT(0)
         }
         WM_APP_FOCUS_CHANGED => {
@@ -261,6 +343,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MBUTTONUP => {
             let (x, y) = point();
             with_app(|app| app.on_middle_up(x, y));
+            LRESULT(0)
+        }
+        WM_APP_SERVICE_REPLY => {
+            let busy = APP.with(|cell| match cell.try_borrow_mut() {
+                Ok(mut app) => {
+                    if let Some(app) = app.as_mut() {
+                        app.drain_service_replies();
+                    }
+                    false
+                }
+                Err(_) => true,
+            });
+            if busy {
+                // Re-entered while the app is mid-update: try again from the message loop.
+                platform::window::post(hwnd, WM_APP_SERVICE_REPLY);
+            }
             LRESULT(0)
         }
         WM_APP_MEMORY_SAMPLE => {

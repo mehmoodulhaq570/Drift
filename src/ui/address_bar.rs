@@ -2,6 +2,8 @@
 //! clipboard and screen-reader support for free (ADR 0001). It is borderless and shown inside the
 //! Direct2D address pill only while editing; otherwise the pill draws the site chip.
 
+use std::cell::RefCell;
+
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, WPARAM},
@@ -12,7 +14,7 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Controls::{EM_SCROLLCARET, EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL},
+            Controls::{EM_GETSEL, EM_SCROLLCARET, EM_SETCUEBANNER, EM_SETMARGINS, EM_SETSEL},
             Input::KeyboardAndMouse::{GetFocus, SetFocus},
             WindowsAndMessaging::*,
         },
@@ -30,6 +32,9 @@ pub struct AddressBar {
     font: HFONT,
     background: HBRUSH,
     colors: (COLORREF, COLORREF),
+    /// The last text Drift put in the field itself, until the user changes it: its change
+    /// notification isn't typing.
+    set_by_drift: RefCell<Option<String>>,
 }
 
 /// GDI color for an opaque token color.
@@ -75,6 +80,7 @@ impl AddressBar {
             font: HFONT::default(),
             background: HBRUSH::default(),
             colors: (COLORREF::default(), COLORREF::default()),
+            set_by_drift: RefCell::new(None),
         };
         bar.set_dpi(dpi);
         bar.set_palette(palette);
@@ -167,8 +173,53 @@ impl AddressBar {
     }
 
     pub fn set_text(&self, text: &str) {
+        *self.set_by_drift.borrow_mut() = Some(text.to_owned());
         // SAFETY: the HSTRING outlives the call.
         let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(text)) };
+    }
+
+    /// The selection as (start, end) in UTF-16 units; equal when it's just the caret.
+    pub fn selection(&self) -> (usize, usize) {
+        let (mut start, mut end) = (0u32, 0u32);
+        // SAFETY: EM_GETSEL writes two DWORDs through the pointers, which outlive the call.
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                EM_GETSEL,
+                Some(WPARAM(&mut start as *mut u32 as usize)),
+                Some(LPARAM(&mut end as *mut u32 as isize)),
+            );
+        }
+        (start as usize, end as usize)
+    }
+
+    /// Replaces the text and selects from `from` (UTF-16 units) to the end, with the caret at
+    /// `from`: typing replaces the selected rest (inline completion). `from` = length puts the
+    /// caret at the end.
+    pub fn set_text_selecting_from(&self, text: &str, from: usize) {
+        self.set_text(text);
+        let len = text.encode_utf16().count();
+        // SAFETY: hwnd is our child control.
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                EM_SETSEL,
+                Some(WPARAM(len)),
+                Some(LPARAM(from.min(len) as isize)),
+            );
+            SendMessageW(self.hwnd, EM_SCROLLCARET, None, None);
+        }
+    }
+
+    /// Whether `text` (the field's text after a change notification) was put there by Drift
+    /// rather than typed. Forgets Drift's text once the user has changed it.
+    pub fn is_set_by_drift(&self, text: &str) -> bool {
+        let mut set = self.set_by_drift.borrow_mut();
+        if set.as_deref() == Some(text) {
+            return true;
+        }
+        *set = None;
+        false
     }
 
     pub fn has_focus(&self) -> bool {

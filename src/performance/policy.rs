@@ -35,6 +35,8 @@ pub struct TabResourceInfo {
     pub is_audible: bool,
     /// Camera, microphone or screen capture in use.
     pub is_capturing: bool,
+    /// A download started by the tab is running or paused (ADR 0014).
+    pub is_downloading: bool,
     /// How long the page's current load has been running; `None` when it isn't loading.
     pub loading_for: Option<Duration>,
     /// Best-effort signal (e.g. a form with typed text); suspension keeps it, discarding loses it.
@@ -114,7 +116,7 @@ pub fn decide(
     // A load protects the tab only for a while: some pages never report that they finished
     // loading while hidden (seen with github.com), and must not stay protected for ever.
     let loading = tab.loading_for.is_some_and(|d| d < LOADING_PROTECTION);
-    if tab.is_active || loading || tab.is_capturing {
+    if tab.is_active || loading || tab.is_capturing || tab.is_downloading {
         return TabAction::KeepAlive;
     }
     if (prefs.protect_pinned_tabs && tab.is_pinned) || (prefs.protect_audio_tabs && tab.is_audible)
@@ -199,6 +201,7 @@ mod tests {
             is_pinned: false,
             is_audible: false,
             is_capturing: false,
+            is_downloading: false,
             loading_for: None,
             has_unsaved_input: false,
             can_restore: true,
@@ -301,7 +304,9 @@ mod tests {
         capturing.is_capturing = true;
         let mut loading = tab(5, mins(60));
         loading.loading_for = Some(secs(5));
-        for t in [active, audible, pinned, capturing, loading] {
+        let mut downloading = tab(6, mins(60));
+        downloading.is_downloading = true;
+        for t in [active, audible, pinned, capturing, loading, downloading] {
             assert_eq!(
                 balanced(MemoryPressure::High, &t),
                 TabAction::KeepAlive,

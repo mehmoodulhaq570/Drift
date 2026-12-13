@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta name="color-scheme" content="light dark">
+<title>History</title>
+<style>
+  /* Tokens: docs/design/tokens.md (light / dark), as on drift://performance. */
+  :root {
+    --page: #FFFFFF; --text: #16171A; --text2: #5A5E66; --tile: #F1F2F4; --line: rgba(0,0,0,0.07);
+    --hover: rgba(0,0,0,0.045); --accent: #5B5BF0; --accent-soft: #ECECFE; --on-soft: #3D3DC4;
+    --danger: #C42B1C; --input: #FFFFFF; --ring: rgba(0,0,0,0.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #16171A; --text: #F3F4F6; --text2: #A6ABB3; --tile: #24262B; --line: rgba(255,255,255,0.07);
+      --hover: rgba(255,255,255,0.06); --accent: #8E8EFF; --accent-soft: rgba(142,142,255,0.16);
+      --on-soft: #B9B9FF; --danger: #FF6B5B; --input: #24262B; --ring: rgba(255,255,255,0.14);
+    }
+  }
+  html, body { margin: 0; background: var(--page); color: var(--text); }
+  body {
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 13px;
+    line-height: 18px; padding: 0 40px 40px; box-sizing: border-box; max-width: 880px; margin: 0 auto;
+  }
+  header { position: sticky; top: 0; z-index: 1; background: var(--page); padding: 32px 0 12px; }
+  h1 {
+    margin: 0 0 16px; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  .search { position: relative; }
+  .search svg { position: absolute; left: 12px; top: 10px; width: 16px; height: 16px; color: var(--text2); }
+  #q {
+    width: 100%; box-sizing: border-box; height: 36px; padding: 0 12px 0 36px; border-radius: 18px;
+    border: none; outline: none; background: var(--input); color: var(--text); font: inherit; font-size: 14px;
+    box-shadow: 0 0 0 1px var(--ring);
+  }
+  #q:focus { box-shadow: 0 0 0 2px var(--accent); }
+  #q::placeholder { color: var(--text2); }
+  .selbar {
+    display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 6px 6px 6px 16px;
+    border-radius: 18px; background: var(--accent-soft); color: var(--on-soft); font-weight: 600;
+  }
+  .selbar[hidden] { display: none; }
+  .selbar span { flex: 1; }
+  button {
+    font: inherit; border: none; border-radius: 14px; height: 28px; padding: 0 14px; cursor: pointer;
+    background: transparent; color: inherit;
+  }
+  button:hover { background: var(--hover); }
+  button.danger { background: var(--danger); color: #FFFFFF; font-weight: 600; }
+  button.danger:hover { filter: brightness(1.08); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  h2 {
+    margin: 20px 0 4px; padding: 0 8px; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--text2);
+  }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .row {
+    display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 4px 0 8px; border-radius: 8px;
+  }
+  .row:hover, .row:focus-within { background: var(--hover); }
+  .row.selected { background: var(--accent-soft); }
+  .slot { position: relative; width: 16px; height: 16px; flex: none; }
+  .slot img, .slot .letter { position: absolute; inset: 0; width: 16px; height: 16px; border-radius: 4px; }
+  .letter {
+    display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--on-soft);
+    font-size: 10px; font-weight: 600; text-transform: uppercase; line-height: 1;
+  }
+  .slot input {
+    position: absolute; inset: -2px; width: 20px; height: 20px; margin: 0; opacity: 0; accent-color: var(--accent);
+    cursor: pointer;
+  }
+  /* The checkbox takes the icon's place on hover, on focus and while selecting. */
+  .row:hover .slot input, .row:focus-within .slot input, .selecting .slot input { opacity: 1; }
+  .row:hover .slot :is(img, .letter), .row:focus-within .slot :is(img, .letter),
+  .selecting .slot :is(img, .letter) { visibility: hidden; }
+  .time { min-width: 64px; flex: none; white-space: nowrap; color: var(--text2); font-variant-numeric: tabular-nums; }
+  a {
+    flex: 1; min-width: 0; display: flex; gap: 8px; align-items: baseline; color: inherit; text-decoration: none;
+    border-radius: 4px;
+  }
+  .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+  .host { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 10000 auto; }
+  a:hover .title { text-decoration: underline; }
+  .remove {
+    width: 28px; padding: 0; display: flex; align-items: center; justify-content: center; color: var(--text2);
+    visibility: hidden;
+  }
+  .remove svg { width: 12px; height: 12px; }
+  .row:hover .remove, .row:focus-within .remove { visibility: visible; }
+  .status { color: var(--text2); text-align: center; padding: 48px 0; margin: 0; }
+  .status[hidden] { display: none; }
+  #sentinel { height: 1px; }
+  @media (max-width: 640px) { body { padding: 0 16px 24px; } .host { display: none; } }
+</style>
+</head>
+<body>
+  <header>
+    <h1>History</h1>
+    <div class="search">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <circle cx="7" cy="7" r="4.75"/><path d="M10.5 10.5L14 14"/>
+      </svg>
+      <input id="q" type="search" placeholder="Search history" aria-label="Search history" autocomplete="off" spellcheck="false" autofocus>
+    </div>
+    <div id="bar" class="selbar" hidden>
+      <span id="count" aria-live="polite"></span>
+      <button id="cancel" type="button">Cancel</button>
+      <button id="delete" class="danger" type="button">Delete</button>
+    </div>
+  </header>
+  <main id="list"></main>
+  <p id="status" class="status" aria-live="polite">Loading…</p>
+  <div id="sentinel"></div>
+<script>
+  'use strict';
+  // Requests go to Drift with postMessage; answers come back from src/ui/history_page.rs
+  // (ADR 0009). Visits arrive newest first; this page groups them by local day and shows each
+  // page once per day.
+  if (window.top !== window.self) throw new Error('drift://history can only be opened as a page');
+  const webview = window.chrome && window.chrome.webview;
+  const $ = (id) => document.getElementById(id);
+  const list = $('list'), status = $('status'), bar = $('bar'), q = $('q');
+
+  const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+
+  let requestId = 0;     // last request sent
+  let queryId = 0;       // the search whose results are shown or awaited
+  let replace = true;    // the next results replace the list (a new search)
+  let more = false, loading = false, cursor = null;
+  const days = new Map();   // day key → { section, ul }
+  const rows = new Map();   // day key + url → row element (with .visits = [ids])
+  const selected = new Set();
+  const deletes = new Set();  // ids of delete requests not answered yet
+  let lastPicked = null;
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function send(message) {
+    if (webview) webview.postMessage(message);
+  }
+
+  function query(after) {
+    loading = true;
+    requestId += 1;
+    if (!after) { queryId = requestId; replace = true; }
+    send({ type: 'query', id: requestId, text: q.value, after: after || null });
+  }
+
+  function dayKey(date) {
+    return date.getFullYear() + '-' + date.getMonth() + '-' + date.getDate();
+  }
+
+  function dayTitle(date) {
+    const today = new Date();
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    const label = dayFormat.format(date);
+    if (dayKey(date) === dayKey(today)) return 'Today — ' + label;
+    if (dayKey(date) === dayKey(yesterday)) return 'Yesterday — ' + label;
+    return label;
+  }
+
+  function shortHost(host) {
+    return host.startsWith('www.') ? host.slice(4) : host;
+  }
+
+  function dayList(date) {
+    const key = dayKey(date);
+    let day = days.get(key);
+    if (!day) {
+      const section = el('section');
+      const heading = el('h2', '', dayTitle(date));
+      heading.id = 'day-' + key;
+      const ul = el('ul');
+      ul.setAttribute('aria-labelledby', heading.id);
+      section.append(heading, ul);
+      list.append(section);
+      day = { section, ul };
+      days.set(key, day);
+    }
+    return day.ul;
+  }
+
+  function icon(host, icons) {
+    if (icons[host]) {
+      const img = el('img');
+      img.alt = '';
+      img.src = icons[host];
+      img.onerror = () => img.replaceWith(el('span', 'letter', shortHost(host).charAt(0) || '•'));
+      return img;
+    }
+    return el('span', 'letter', shortHost(host).charAt(0) || '•');
+  }
+
+  function addVisit(v, icons) {
+    const date = new Date(v.time);
+    const key = dayKey(date) + ' ' + v.url;
+    const existing = rows.get(key);
+    if (existing) { existing.visits.push(v.visit); return; }   // same page, earlier that day
+
+    const name = v.title || v.url.replace(/^[a-z]+:\/\//i, '');
+    const row = el('li', 'row');
+    row.visits = [v.visit];
+    row.key = key;
+
+    const slot = el('span', 'slot');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.setAttribute('aria-label', 'Select ' + name);
+    box.addEventListener('click', (e) => pick(row, box.checked, e.shiftKey));
+    slot.append(icon(v.host, icons), box);
+
+    const link = el('a');
+    link.href = v.url;
+    link.title = v.url;
+    link.append(el('span', 'title', name), el('span', 'host', shortHost(v.host)));
+    if (/^file:/i.test(v.url)) {
+      // Web pages may not open local files; Drift opens them for the page.
+      const open = (e, newTab) => { e.preventDefault(); send({ type: 'open', url: v.url, newTab }); };
+      link.addEventListener('click', (e) => open(e, e.ctrlKey || e.metaKey));
+      link.addEventListener('auxclick', (e) => { if (e.button === 1) open(e, true); });
+    }
+
+    const remove = el('button', 'remove');
+    remove.type = 'button';
+    remove.title = 'Remove from history';
+    remove.setAttribute('aria-label', 'Remove ' + name + ' from history');
+    remove.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>';
+    remove.addEventListener('click', () => removeRows([row]));
+
+    row.append(slot, el('span', 'time', timeFormat.format(date)), link, remove);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Delete' && e.target !== box) { e.preventDefault(); removeRows([row]); }
+    });
+    rows.set(key, row);
+    dayList(date).append(row);
+  }
+
+  function clearList() {
+    list.replaceChildren();
+    days.clear();
+    rows.clear();
+    selected.clear();
+    lastPicked = null;
+    updateSelection();
+  }
+
+  function showStatus() {
+    if (rows.size > 0) { status.hidden = true; return; }
+    status.hidden = false;
+    status.textContent = q.value.trim()
+      ? 'No results for “' + q.value.trim() + '”.'
+      : 'Pages you visit will show up here.';
+  }
+
+  // ---- Selection ----------------------------------------------------------------------
+
+  function allRows() {
+    return Array.from(list.querySelectorAll('.row'));
+  }
+
+  function setPicked(row, on) {
+    row.classList.toggle('selected', on);
+    row.querySelector('input').checked = on;
+    if (on) selected.add(row); else selected.delete(row);
+  }
+
+  function pick(row, on, range) {
+    if (range && lastPicked && lastPicked.isConnected) {
+      const all = allRows();
+      const [a, b] = [all.indexOf(lastPicked), all.indexOf(row)].sort((x, y) => x - y);
+      all.slice(a, b + 1).forEach((r) => setPicked(r, on));
+    } else {
+      setPicked(row, on);
+    }
+    lastPicked = row;
+    updateSelection();
+  }
+
+  function updateSelection() {
+    const n = selected.size;
+    bar.hidden = n === 0;
+    list.classList.toggle('selecting', n > 0);
+    $('count').textContent = n === 1 ? '1 selected' : n + ' selected';
+  }
+
+  function removeRows(chosen) {
+    const visits = chosen.flatMap((row) => row.visits);
+    if (visits.length === 0) return;
+    requestId += 1;
+    deletes.add(requestId);
+    send({ type: 'delete', id: requestId, visits });
+    // Keep keyboard focus in the list: move it to the row after the last one removed.
+    const all = allRows();
+    const next = all.slice(all.indexOf(chosen[chosen.length - 1]) + 1).find((r) => !chosen.includes(r));
+    for (const row of chosen) {
+      rows.delete(row.key);
+      selected.delete(row);
+      const ul = row.parentElement;
+      row.remove();
+      if (ul && ul.children.length === 0) {
+        const section = ul.parentElement;
+        for (const [key, day] of days) if (day.ul === ul) days.delete(key);
+        section.remove();
+      }
+    }
+    updateSelection();
+    showStatus();
+    if (next) next.querySelector('a').focus(); else q.focus();
+  }
+
+  $('delete').addEventListener('click', () => removeRows(Array.from(selected)));
+  $('cancel').addEventListener('click', () => {
+    Array.from(selected).forEach((r) => setPicked(r, false));
+    updateSelection();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && selected.size > 0) { e.preventDefault(); $('cancel').click(); }
+  });
+
+  // ---- Search and paging --------------------------------------------------------------
+
+  let debounce = 0;
+  q.addEventListener('input', () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => query(null), 150);
+  });
+
+  new IntersectionObserver((entries) => {
+    if (entries.some((e) => e.isIntersecting) && more && !loading && cursor) query(cursor);
+  }, { rootMargin: '400px' }).observe($('sentinel'));
+
+  if (webview) {
+    webview.addEventListener('message', (event) => {
+      const m = event.data;
+      if (m.type === 'results') {
+        if (m.id < queryId) return;           // an older search
+        if (replace) { clearList(); replace = false; }
+        m.visits.forEach((v) => addVisit(v, m.icons));
+        const last = m.visits[m.visits.length - 1];
+        if (last) cursor = { time: last.time, visit: last.visit };
+        more = m.more;
+        loading = false;
+        showStatus();
+      } else if (m.type === 'deleted') {
+        deletes.delete(m.id);
+      } else if (m.type === 'failed') {
+        status.hidden = false;
+        if (deletes.delete(m.id)) {
+          status.textContent = 'Couldn’t delete everything. Reload the page to see what’s left.';
+        } else if (m.id >= queryId) {
+          loading = false;
+          more = false;
+          status.textContent = 'History isn’t available right now.';
+        }
+      }
+    });
+    query(null);
+  } else {
+    status.textContent = 'Open this page in Drift to see your history.';
+  }
+</script>
+</body>
+</html>

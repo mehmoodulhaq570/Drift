@@ -109,6 +109,11 @@ impl Canvas {
         }
     }
 
+    /// Width of `text` in `format` on one line, in DIPs, outside a paint (layout).
+    pub fn measure(&self, text: &str, format: &TextFormat) -> f32 {
+        measure(&self.dwrite, text, format)
+    }
+
     /// Creates a text style using the first installed family in `families`.
     pub fn text_format(
         &self,
@@ -357,20 +362,7 @@ impl Frame<'_> {
 
     /// Width of `text` in `format` on one line, in DIPs (0 if it can't be measured).
     pub fn measure(&self, text: &str, format: &TextFormat) -> f32 {
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut metrics = DWRITE_TEXT_METRICS::default();
-        // SAFETY: the string outlives the call; metrics is a valid out-pointer.
-        unsafe {
-            match self
-                .dwrite
-                .CreateTextLayout(&wide, &format.0, f32::MAX, f32::MAX)
-            {
-                Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => {
-                    metrics.widthIncludingTrailingWhitespace
-                }
-                _ => 0.0,
-            }
-        }
+        measure(self.dwrite, text, format)
     }
 
     pub fn fill_circle(&self, center: (f32, f32), radius: f32, color: Color) {
@@ -564,6 +556,21 @@ impl Frame<'_> {
             }
             sink.Close().ok()?;
             Some(geometry)
+        }
+    }
+}
+
+/// Width of `text` in `format` on one line, in DIPs (0 if it can't be measured).
+fn measure(dwrite: &IDWriteFactory, text: &str, format: &TextFormat) -> f32 {
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    // SAFETY: the string outlives the call; metrics is a valid out-pointer.
+    unsafe {
+        match dwrite.CreateTextLayout(&wide, &format.0, f32::MAX, f32::MAX) {
+            Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => {
+                metrics.widthIncludingTrailingWhitespace
+            }
+            _ => 0.0,
         }
     }
 }

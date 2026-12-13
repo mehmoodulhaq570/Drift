@@ -1,5 +1,5 @@
-//! Persistent files: `settings.toml` and `session.toml`. SQLite arrives with browser services
-//! (MVP 0.5).
+//! Persistent files: `settings.toml`, `session.toml` and the `drift.db` SQLite database.
 
+pub mod db;
 pub mod session;
 pub mod settings;

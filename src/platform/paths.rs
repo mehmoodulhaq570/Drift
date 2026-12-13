@@ -9,6 +9,8 @@ pub struct DriftPaths {
     pub settings: PathBuf,
     /// The open tabs, restored at startup.
     pub session: PathBuf,
+    /// SQLite database: history (later bookmarks, downloads, permissions).
+    pub db: PathBuf,
     /// Drift's internal pages (new-tab page), served to web views from a virtual host.
     pub pages: PathBuf,
 }
@@ -27,6 +29,7 @@ impl DriftPaths {
             logs: root.join("logs"),
             settings: root.join("settings.toml"),
             session: root.join("session.toml"),
+            db: root.join("drift.db"),
             pages: root.join("pages"),
         }
     }

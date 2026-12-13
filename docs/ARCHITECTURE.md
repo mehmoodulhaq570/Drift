@@ -622,13 +622,17 @@ All services run on the service worker thread (§5) and expose a typed request/r
 
 ### 12.2 SQLite schema (initial)
 
-```sql
-CREATE TABLE schema_version (version INTEGER NOT NULL);
+Each feature adds its tables in its own migration; history (`urls`, `visits`) is `0001_history.sql`, site icons for
+the history page (`favicons`: host, PNG ≤ 16 KB, last seen) are `0002_favicons.sql`, bookmarks are
+`0003_bookmarks.sql` (two fixed roots: 1 = bookmarks bar, 2 = other bookmarks; positions 0..n per folder).
+History and icons are kept 90 days, except icons of bookmarked sites.
+The tables for downloads and permissions below are the plan until their migrations land.
 
+```sql
 CREATE TABLE urls (
   id INTEGER PRIMARY KEY,
   url TEXT NOT NULL UNIQUE,
-  title TEXT,
+  title TEXT NOT NULL DEFAULT '',
   visit_count INTEGER NOT NULL DEFAULT 0,
   typed_count INTEGER NOT NULL DEFAULT 0,
   last_visit INTEGER NOT NULL           -- unix ms
@@ -637,9 +641,10 @@ CREATE TABLE visits (
   id INTEGER PRIMARY KEY,
   url_id INTEGER NOT NULL REFERENCES urls(id) ON DELETE CASCADE,
   visit_time INTEGER NOT NULL,
-  transition INTEGER NOT NULL           -- typed, link, reload, …
+  transition INTEGER NOT NULL           -- 0 = link, 1 = typed (reloads aren't recorded)
 );
 CREATE INDEX visits_time ON visits(visit_time);
+CREATE INDEX visits_url ON visits(url_id);
 
 CREATE TABLE bookmarks (
   id INTEGER PRIMARY KEY,
@@ -672,7 +677,9 @@ CREATE TABLE site_permissions (
 );
 ```
 
-Migrations are numbered SQL files applied at startup inside a transaction.
+Migrations are numbered SQL files built into the exe (`src/storage/migrations/`), applied on the service
+worker thread when it opens the database, each in its own transaction. `PRAGMA user_version` records how
+many have run (ADR 0008).
 
 ### 12.3 Session file
 
@@ -704,10 +711,12 @@ on exit. Contains the active index and per-tab `{ url, title, pinned, muted }`; 
 
 - WebView2 sandbox and site isolation stay on; no flags weakening them.
 - Host → page messaging (`Engine::post_json`, ADR 0007) only to internal pages, and only after the engine checked the view's
-  current URL is that page. Page → host messaging (`WebMessageReceived`), when added, only for internal pages, with origin
-  checks on every message.
+  current URL is that page. Page → host messaging (`WebMessageReceived`, ADR 0009) only from the top-level document of
+  an internal page: the engine checks the host, the dispatcher checks the exact page in that tab, and each page has a
+  closed set of requests with bounded sizes.
 - No host objects injected into arbitrary websites.
-- Omnibox rejects `javascript:` URLs; internal pages are not navigable from web content.
+- Omnibox rejects `javascript:` URLs. Web content can navigate to an internal page (it can't read it); internal pages
+  that accept input refuse to run inside a frame.
 - Default tracking prevention: **Balanced** (WebView2 `PreferredTrackingPreventionLevel`).
 - No telemetry by default. Any future telemetry is opt-in and documented.
 - Release builds are code-signed (1.0).
@@ -935,6 +944,7 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 
 **Acceptance criteria**
 - [ ] 10 000 history entries: suggestion latency < 50 ms p95, UI thread never blocked > 16 ms by services.
+  Latency met 2026-12-12 (p95 15.4 ms keystroke → dropdown, ADR 0010); UI-thread blocking not measured yet.
 - [ ] Permission decisions persist and can be revoked from settings and site info.
 - [ ] Clearing data actually removes cookies/cache (verified on a test site).
 - [ ] InPrivate window leaves no history, cookies or cache on disk after close.
