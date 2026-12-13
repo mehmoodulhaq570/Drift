@@ -2,9 +2,11 @@
 //! engine events to the [`Dispatcher`] and applies the [`Effect`]s it reports.
 
 mod bookmarks;
+mod downloads;
 pub mod logging;
 mod message_loop;
 mod omnibox;
+mod user_settings;
 
 use std::{
     rc::Rc,
@@ -34,8 +36,10 @@ use crate::{
         Engine, EngineError, EventSink,
         webview2::{self, VirtualHost, WebView2Engine},
     },
-    models::Session,
-    models::{EngineProcess, KeyChord, ProcessKind, Rect, TabId},
+    models::{
+        EngineProcess, KeyChord, ProcessKind, Rect, Session, Startup as StartupPage, TabId,
+        zoom::{DEFAULT_PERCENT, MAX_PERCENT, MIN_PERCENT},
+    },
     performance::{
         group_memory::sample_interval,
         policy::TabAction,
@@ -61,10 +65,13 @@ use crate::{
     },
     ui::{
         address_bar::AddressBar,
+        bookmarks_page,
         chrome::{self, ChromeHit, ChromeInput, ChromeLayout},
-        history_page, layout, new_tab_page,
+        downloads_flyout::DownloadsFlyout,
+        downloads_page, history_page, layout, new_tab_page,
         performance_page::{self, PageLoad, ReportInput},
         renderer::{BarView, ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
+        settings_page,
         suggestion_popup::SuggestionPopup,
         theme,
     },
@@ -146,6 +153,8 @@ pub enum WindowAction {
         right_align: bool,
     },
     ToggleFullscreen,
+    /// The folder picker for downloads, starting in this folder.
+    PickDownloadFolder(Option<std::path::PathBuf>),
 }
 
 pub struct App {
@@ -192,6 +201,8 @@ pub struct App {
     services: ServiceWorker,
     /// The address bar dropdown and what's being typed (ADR 0010).
     popup: SuggestionPopup,
+    /// Under the toolbar's downloads button (ADR 0014).
+    flyout: DownloadsFlyout,
     omnibox: omnibox::Omnibox,
     last_session: Session,
     started: Instant,
@@ -209,12 +220,14 @@ pub struct Startup {
     page_host: HWND,
     sink: EventSink,
     engine: Box<dyn Engine>,
+    /// Read before the window is shown: the theme decides the backdrop.
+    settings: Settings,
     dark: bool,
     mica: bool,
 }
 
-/// The app menu (⋯).
-fn app_menu(bookmark_bar: bool) -> Menu {
+/// The app menu (⋯). `zoom` is the active page's zoom in percent.
+fn app_menu(bookmark_bar: bool, zoom: u16) -> Menu {
     Menu::default()
         .item("New tab\tCtrl+T", Command::NewTab, true)
         .item("Close tab\tCtrl+W", Command::CloseActiveTab, true)
@@ -225,6 +238,12 @@ fn app_menu(bookmark_bar: bool) -> Menu {
         )
         .separator()
         .item("History\tCtrl+H", Command::OpenHistory, true)
+        .item("Downloads\tCtrl+J", Command::OpenDownloads, true)
+        .item(
+            "Bookmark manager\tCtrl+Shift+O",
+            Command::OpenBookmarks,
+            true,
+        )
         .item(
             if bookmark_bar {
                 "Hide bookmarks bar\tCtrl+Shift+B"
@@ -235,9 +254,30 @@ fn app_menu(bookmark_bar: bool) -> Menu {
             true,
         )
         .separator()
+        .item("Zoom in\tCtrl+Plus", Command::ZoomIn, zoom < MAX_PERCENT)
+        .item("Zoom out\tCtrl+Minus", Command::ZoomOut, zoom > MIN_PERCENT)
+        .item(
+            &format!("Reset zoom ({zoom}%)\tCtrl+0"),
+            Command::ZoomReset,
+            zoom != DEFAULT_PERCENT,
+        )
+        .separator()
+        .item("Find on page\tCtrl+F", Command::Find, true)
+        .item("Print…\tCtrl+P", Command::Print, true)
+        .separator()
         .item("Full screen\tF11", Command::ToggleFullscreen, true)
         .separator()
+        .item("Settings", Command::OpenSettings, true)
         .item("Exit", Command::Quit, true)
+}
+
+/// Where downloads go: the setting, else the Windows Downloads folder (`None` if Windows can't
+/// say; the engine then uses its own default).
+fn download_folder(settings: &Settings) -> Option<std::path::PathBuf> {
+    settings
+        .download_folder
+        .clone()
+        .or_else(platform::shell::downloads_folder)
 }
 
 fn start_engine(
@@ -272,13 +312,17 @@ impl App {
             ms = started.elapsed().as_millis(),
             "startup: engine started"
         );
-        let dark = platform::window::system_uses_dark_mode();
+        let settings = settings::load_or_create(&paths.settings);
+        let dark = settings
+            .theme
+            .is_dark(platform::window::system_uses_dark_mode());
         let mica = platform::window::apply_backdrop(hwnd, dark);
         info!(dark, mica, "window backdrop");
         Ok(Startup {
             page_host,
             sink,
             engine,
+            settings,
             dark,
             mica,
         })
@@ -298,27 +342,35 @@ impl App {
             page_host,
             sink,
             engine,
+            settings: user_settings,
             dark,
             mica,
         } = startup;
-        let user_settings = settings::load_or_create(&paths.settings);
         let prefs = user_settings.resource_preferences.clone();
         info!(mode = ?prefs.mode, ?prefs, "resource preferences loaded");
-        step("settings");
         let restart = {
             let (paths, sink) = (paths.clone(), sink.clone());
             Box::new(move || start_engine(page_host, &paths, &sink))
         };
-        let restore = session::load(&paths.session).unwrap_or_default();
+        // The saved tabs are read either way: with "new tab" they are replaced on the first save.
+        let saved = session::load(&paths.session).unwrap_or_default();
+        let restore = match user_settings.startup {
+            StartupPage::Restore => saved,
+            StartupPage::NewTab => Session::default(),
+        };
         let last_session = restore.clone();
-        let browser = Dispatcher::new(
+        let mut browser = Dispatcher::new(
             engine,
             restart,
-            SearchEngine::GOOGLE,
+            SearchEngine::for_provider(user_settings.search_engine),
             restore,
             open_url,
             started,
         );
+        browser.set_color_scheme(user_settings.theme);
+        if let Some(folder) = download_folder(&user_settings) {
+            browser.set_download_folder(&folder);
+        }
         let session_writer = SessionWriter::start(paths.session.clone());
         let services = ServiceWorker::start(
             paths.db.clone(),
@@ -337,6 +389,11 @@ impl App {
             hwnd,
             windows::core::w!("DriftSuggestions"),
             Some(message_loop::popup_proc),
+        )?)?;
+        let flyout = DownloadsFlyout::new(platform::window::create_popup(
+            hwnd,
+            windows::core::w!("DriftDownloads"),
+            Some(message_loop::flyout_proc),
         )?)?;
         step("address bar");
         let mut app = Self {
@@ -369,6 +426,7 @@ impl App {
             session_writer,
             services,
             popup,
+            flyout,
             omnibox: omnibox::Omnibox::default(),
             last_session,
             started,
@@ -392,6 +450,15 @@ impl App {
         }
         if let Err(e) = history_page::install(&self.paths.pages) {
             warn!(error = %e, "couldn't write the history page");
+        }
+        if let Err(e) = bookmarks_page::install(&self.paths.pages) {
+            warn!(error = %e, "couldn't write the bookmarks page");
+        }
+        if let Err(e) = settings_page::install(&self.paths.pages) {
+            warn!(error = %e, "couldn't write the settings page");
+        }
+        if let Err(e) = downloads_page::install(&self.paths.pages) {
+            warn!(error = %e, "couldn't write the downloads page");
         }
         debug!(
             ms = self.started.elapsed().as_millis(),
@@ -511,12 +578,24 @@ impl App {
             Effect::ToggleFullscreen => self.queue(WindowAction::ToggleFullscreen),
             Effect::PageFullscreen(on) => self.on_page_fullscreen(on),
             Effect::ToggleBookmarkBar => self.toggle_bookmark_bar(),
+            Effect::BookmarksPage { tab, post } => self.post_to_bookmarks_page(tab, post),
+            Effect::SettingsPage { tab, post } => self.post_to_settings_page(tab, post),
+            Effect::ChangeSettings(changes) => self.change_settings(changes),
+            Effect::ChooseDownloadFolder => self.queue(WindowAction::PickDownloadFolder(
+                download_folder(&self.settings),
+            )),
+            Effect::DownloadChanged(id) => self.on_download_changed(id),
+            Effect::ShowDownloads { toggle } => self.show_downloads(toggle),
+            Effect::OpenFile { path, show } => self.open_file(&path, show),
             Effect::OpenMenu => {
                 if self.fullscreen.is_none() {
                     let menu = self.chrome_layout().toolbar.menu;
                     let r = layout::to_physical(menu, self.dpi());
                     self.queue(WindowAction::Menu {
-                        menu: app_menu(self.settings.show_bookmark_bar),
+                        menu: app_menu(
+                            self.settings.show_bookmark_bar,
+                            self.browser.active_zoom().unwrap_or(DEFAULT_PERCENT),
+                        ),
                         anchor: (r.right(), r.bottom()),
                         right_align: true,
                     });
@@ -563,9 +642,20 @@ impl App {
                     generation,
                     text,
                     ranked,
+                    bookmarks,
                     icons,
-                } => self.on_suggestions(generation, &text, &ranked, &icons),
+                } => self.on_suggestions(generation, &text, &ranked, &bookmarks, &icons),
                 Reply::Bookmarks(snapshot) => self.on_bookmarks(*snapshot),
+                Reply::ZoomLevels(levels) => {
+                    self.browser.set_zoom_levels(levels);
+                    self.apply_effects();
+                }
+                Reply::SiteIcons { to, icons } => {
+                    let json = bookmarks_page::icons_json(to.request, &icons);
+                    self.post_bookmarks_json(to.tab, &json);
+                }
+                Reply::Downloads { to, rows } => self.on_downloads_list(to.tab, rows),
+                Reply::DownloadFile { path, show } => self.open_file(&path, show),
             }
         }
     }
@@ -658,6 +748,8 @@ impl App {
             fullscreen: self.fullscreen.is_some(),
             resting: self.browser.resting_tabs(),
             star: self.browser.active_bookmarked().is_some(),
+            zoom: self.browser.active_zoom().is_some(),
+            downloads: !self.browser.downloads().is_empty(),
             bar: self.bar_input(),
         })
     }
@@ -701,6 +793,7 @@ impl App {
     pub fn on_activate(&mut self, active: bool) {
         if !active {
             self.close_suggestions();
+            self.hide_downloads();
         }
         if self.window_active != active {
             self.window_active = active;
@@ -708,9 +801,17 @@ impl App {
         }
     }
 
-    /// `WM_SETTINGCHANGE`: follow the Windows light/dark setting.
+    /// `WM_SETTINGCHANGE`: follow the Windows light/dark setting (if the theme is "system").
     pub fn on_settings_changed(&mut self) {
-        let dark = platform::window::system_uses_dark_mode();
+        self.apply_theme();
+    }
+
+    /// Light or dark chrome for the theme setting and the Windows setting.
+    fn apply_theme(&mut self) {
+        let dark = self
+            .settings
+            .theme
+            .is_dark(platform::window::system_uses_dark_mode());
         if dark != self.dark {
             self.dark = dark;
             self.mica = platform::window::apply_backdrop(self.hwnd, dark);
@@ -776,6 +877,9 @@ impl App {
                 editing: self.editing,
                 url: active.map_or("", |t| t.display_url()),
                 bookmarked: self.browser.active_bookmarked(),
+                zoom: self.browser.active_zoom(),
+                downloads: (!self.browser.downloads().is_empty())
+                    .then(|| self.browser.downloads().summary()),
             },
             progress: self.progress(Instant::now()),
             resting: self.browser.resting_tabs(),
@@ -913,6 +1017,10 @@ impl App {
     pub fn on_left_down(&mut self, x: i32, y: i32) {
         self.set_key_focus(None);
         let hit = self.chrome_hit(x, y);
+        // The button itself toggles the flyout on release.
+        if hit != Some(ChromeHit::Downloads) {
+            self.hide_downloads();
+        }
         match hit {
             // Tabs activate on press, like every other browser, and may then be dragged.
             Some(ChromeHit::Tab(id)) => {
@@ -1020,6 +1128,8 @@ impl App {
             ChromeHit::Back => active.is_some_and(|t| t.can_go_back),
             ChromeHit::Forward => active.is_some_and(|t| t.can_go_forward),
             ChromeHit::Star => self.browser.active_bookmarked().is_some(),
+            ChromeHit::Zoom => self.browser.active_zoom().is_some(),
+            ChromeHit::Downloads => !self.browser.downloads().is_empty(),
             _ => true,
         }
     }
@@ -1038,6 +1148,8 @@ impl App {
             },
             ChromeHit::Menu => Command::OpenMenu,
             ChromeHit::Star => Command::ToggleBookmark,
+            ChromeHit::Zoom => Command::ZoomReset,
+            ChromeHit::Downloads => Command::ToggleDownloads,
             ChromeHit::Address => {
                 self.start_editing();
                 return;
@@ -1060,7 +1172,9 @@ impl App {
             ChromeHit::Forward,
             ChromeHit::Reload,
             ChromeHit::Address,
+            ChromeHit::Zoom,
             ChromeHit::Star,
+            ChromeHit::Downloads,
             ChromeHit::Menu,
         ]
         .into_iter()

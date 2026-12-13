@@ -1,0 +1,112 @@
+//! `drift://settings` in the app: applying changed settings, saving them, and posting them to
+//! the page (ADR 0013).
+
+use tracing::{debug, info};
+
+use super::{App, download_folder};
+use crate::{
+    browser::{dispatcher::SettingsPost, navigation::SearchEngine, settings_page::Changes},
+    models::TabId,
+    platform,
+    services::worker::Job,
+    storage::settings::Settings,
+    tabs::manager::SETTINGS_URL,
+    ui::{new_tab_page, settings_page},
+};
+
+impl App {
+    pub(super) fn post_to_settings_page(&mut self, tab: TabId, post: SettingsPost) {
+        let json = match post {
+            SettingsPost::Current => {
+                let folder = download_folder(&self.settings)
+                    .map(|f| f.display().to_string())
+                    .unwrap_or_default();
+                settings_page::settings_json(&self.settings, &folder)
+            }
+            SettingsPost::Rejected => settings_page::rejected_json().to_owned(),
+        };
+        // The engine checks the tab still shows the settings page.
+        match self.browser.post_json(tab, SETTINGS_URL, &json) {
+            Ok(true) => {}
+            Ok(false) => debug!(?tab, "settings page message dropped: page left"),
+            Err(e) => debug!(?tab, error = %e, "settings page message dropped"),
+        }
+    }
+
+    /// From the settings page or a shortcut (Ctrl+Shift+B): apply, save, and show the result
+    /// on every open settings page.
+    pub(super) fn change_settings(&mut self, changes: Changes) {
+        let new = changes.applied_to(&self.settings);
+        if new != self.settings {
+            let old = std::mem::replace(&mut self.settings, new);
+            self.apply_settings(&old);
+            self.services.send(Job::SaveSettings {
+                path: self.paths.settings.clone(),
+                settings: Box::new(self.settings.clone()),
+            });
+        }
+        let pages: Vec<TabId> = self
+            .browser
+            .tabs()
+            .iter()
+            .filter(|t| t.url == SETTINGS_URL && t.lifecycle.has_view())
+            .map(|t| t.id)
+            .collect();
+        for tab in pages {
+            self.post_to_settings_page(tab, SettingsPost::Current);
+        }
+    }
+
+    /// The folder picker returned a folder.
+    pub fn on_download_folder_picked(&mut self, folder: std::path::PathBuf) {
+        self.change_settings(Changes {
+            download_folder: Some(Some(folder)),
+            ..Changes::default()
+        });
+    }
+
+    /// Makes what changed since `old` take effect now.
+    fn apply_settings(&mut self, old: &Settings) {
+        let new = &self.settings;
+        let (theme, search, bar, folder) = (
+            new.theme != old.theme,
+            new.search_engine != old.search_engine,
+            new.show_bookmark_bar != old.show_bookmark_bar,
+            new.download_folder != old.download_folder,
+        );
+        if new.resource_preferences != old.resource_preferences {
+            let prefs = new.resource_preferences.clone();
+            info!(
+                mode = ?prefs.mode,
+                automatic = prefs.automatic_tab_suspension,
+                never_sleep_sites = prefs.never_sleep_sites.len(),
+                "resource preferences changed"
+            );
+            self.resources.set_preferences(prefs);
+        }
+        if theme {
+            let theme = self.settings.theme;
+            info!(?theme, "theme changed");
+            self.browser.set_color_scheme(theme);
+            self.apply_theme();
+        }
+        if search {
+            let engine = SearchEngine::for_provider(self.settings.search_engine);
+            info!(engine = engine.name(), "search engine changed");
+            // New-tab pages opened from now on search there too (the worker writes the file).
+            self.services.send(Job::WritePage {
+                path: self.paths.pages.join(new_tab_page::FILE_NAME),
+                html: new_tab_page::render(engine.template()),
+            });
+            self.browser.set_search(engine);
+        }
+        if folder && let Some(folder) = download_folder(&self.settings) {
+            info!("download folder changed");
+            self.browser.set_download_folder(&folder);
+        }
+        if bar {
+            self.layout();
+            platform::window::invalidate(self.hwnd, None);
+        }
+    }
+}

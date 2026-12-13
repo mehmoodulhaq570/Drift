@@ -35,6 +35,13 @@ pub enum Icon {
     Folder,
     /// » : more bookmarks than fit on the bar.
     Overflow,
+    /// The downloads button: an arrow down onto a tray.
+    Download,
+    Pause,
+    /// Resume a download.
+    Play,
+    /// A downloaded file.
+    File,
 }
 
 impl Icon {
@@ -185,6 +192,33 @@ impl Icon {
                 Line(14.0, 12.5),
                 Line(2.0, 12.5),
                 Close,
+            ],
+            Self::Download => vec![
+                Move(8.0, 2.5),
+                Line(8.0, 10.0),
+                Move(4.5, 6.5),
+                Line(8.0, 10.0),
+                Line(11.5, 6.5),
+                Move(3.0, 13.0),
+                Line(13.0, 13.0),
+            ],
+            Self::Pause => vec![
+                Move(5.5, 3.5),
+                Line(5.5, 12.5),
+                Move(10.5, 3.5),
+                Line(10.5, 12.5),
+            ],
+            Self::Play => vec![Move(5.0, 3.0), Line(12.5, 8.0), Line(5.0, 13.0), Close],
+            Self::File => vec![
+                Move(4.0, 1.75),
+                Line(9.5, 1.75),
+                Line(12.5, 4.75),
+                Line(12.5, 14.25),
+                Line(4.0, 14.25),
+                Close,
+                Move(9.5, 1.75),
+                Line(9.5, 4.75),
+                Line(12.5, 4.75),
             ],
             Self::Overflow => vec![
                 Move(4.0, 4.5),

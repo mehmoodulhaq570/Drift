@@ -122,6 +122,11 @@ fn run_window_actions(hwnd: HWND) {
                     with_app(|app| app.on_menu_command(&menu, id));
                 }
             }
+            WindowAction::PickDownloadFolder(start) => {
+                if let Some(folder) = platform::shell::pick_folder(hwnd, start.as_deref()) {
+                    with_app(|app| app.on_download_folder_picked(folder));
+                }
+            }
             WindowAction::ToggleFullscreen => {
                 match with_app(App::take_fullscreen).flatten() {
                     Some(restore) => platform::window::exit_fullscreen(hwnd, &restore),
@@ -138,6 +143,42 @@ fn run_window_actions(hwnd: HWND) {
 }
 
 /// The address bar dropdown: shows rows, reports the mouse, never takes activation.
+/// The downloads flyout: like the dropdown, it never takes activation.
+pub(super) extern "system" fn flyout_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let (x, y) = platform::window::point_from_lparam(lparam);
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            with_app(|app| app.on_flyout_mouse(x, y, false));
+            platform::window::track_mouse_leave(hwnd, false);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_app(App::on_flyout_leave);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            with_app(|app| app.on_flyout_mouse(x, y, true));
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut painted = false;
+            platform::window::paint(hwnd, || painted = with_app(App::paint_flyout).is_some());
+            if !painted {
+                platform::window::invalidate(hwnd, None);
+            }
+            LRESULT(0)
+        }
+        _ => default(hwnd, msg, wparam, lparam),
+    }
+}
+
 pub(super) extern "system" fn popup_proc(
     hwnd: HWND,
     msg: u32,

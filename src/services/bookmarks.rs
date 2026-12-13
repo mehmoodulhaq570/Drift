@@ -10,7 +10,7 @@ use tracing::debug;
 
 use crate::{
     models::url_host,
-    services::history::{self, clean_title, recordable_url},
+    services::history::{self, Candidate, clean_title, recordable_url},
 };
 
 /// The bookmarks bar folder.
@@ -30,8 +30,6 @@ const MAX_WALK: usize = 10_000;
 /// Requests that don't make sense (moving a root, a folder into itself, an address that can't be
 /// bookmarked) change nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// AddFolder, Edit and Move arrive with the bookmarks page (0.5 step 4); remove this then.
-#[allow(dead_code)]
 pub enum BookmarkWrite {
     /// Bookmarks `url` at the end of folder `parent`.
     Add {
@@ -362,6 +360,61 @@ fn fill(node: &mut Bookmark, children: &mut HashMap<i64, Vec<Bookmark>>, depth: 
     }
 }
 
+/// Bookmarks handed to the address bar's ranking; it keeps a handful.
+const MAX_SUGGEST_CANDIDATES: u32 = 200;
+
+/// Bookmarked pages whose address or bookmark title contains every word of `text`
+/// (case-insensitive for ASCII), pages whose site starts with the first word first, with their
+/// history counts for ranking (zero if never visited). An address bookmarked twice comes once,
+/// with its first title. Empty `text` matches nothing.
+pub fn suggest_candidates(conn: &Connection, text: &str) -> rusqlite::Result<Vec<Candidate>> {
+    let terms = history::like_terms(text);
+    let Some(first) = text.split_whitespace().next() else {
+        return Ok(Vec::new());
+    };
+    // Filter and cut first, then look up history only for what's kept.
+    let mut inner = String::from("SELECT id, url, title FROM bookmarks WHERE kind = 1");
+    for i in 0..terms.len() {
+        // Parameters 1 and 2 are the site prefixes; terms start at 3.
+        let p = i + 3;
+        inner.push_str(&format!(
+            " AND (url LIKE ?{p} ESCAPE '\\' OR title LIKE ?{p} ESCAPE '\\')"
+        ));
+    }
+    inner.push_str(&format!(
+        " ORDER BY (url LIKE ?1 ESCAPE '\\' OR url LIKE ?2 ESCAPE '\\') DESC, id
+         LIMIT {MAX_SUGGEST_CANDIDATES}"
+    ));
+    let sql = format!(
+        "SELECT b.url, b.title, coalesce(u.visit_count, 0), coalesce(u.typed_count, 0),
+                coalesce(u.last_visit, 0)
+         FROM ({inner}) b LEFT JOIN urls u ON u.url = b.url"
+    );
+    let first = history::escape_like(first);
+    let mut params: Vec<String> =
+        vec![format!("http%://{first}%"), format!("http%://www.{first}%")];
+    params.extend(terms);
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |r| {
+        Ok(Candidate {
+            url: r.get(0)?,
+            title: r.get(1)?,
+            visit_count: r.get(2)?,
+            typed_count: r.get(3)?,
+            last_visit: r.get(4)?,
+        })
+    })?;
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for c in rows {
+        let c = c?;
+        if seen.insert(c.url.clone()) {
+            found.push(c);
+        }
+    }
+    Ok(found)
+}
+
 /// Hosts of every bookmarked page: their icons are kept however old (the bar shows them).
 pub fn hosts(conn: &Connection) -> rusqlite::Result<HashSet<String>> {
     let mut stmt = conn.prepare_cached("SELECT url FROM bookmarks WHERE url IS NOT NULL")?;
@@ -614,5 +667,92 @@ mod tests {
         assert!(!bar_has_host(&conn, "b.test").unwrap());
         let hosts = hosts(&conn).unwrap();
         assert!(hosts.contains("a.test") && hosts.contains("b.test"));
+    }
+
+    fn visit(conn: &mut Connection, url: &str, typed: bool) {
+        let write = history::HistoryWrite::Visit {
+            url: url.into(),
+            title: String::new(),
+            typed,
+        };
+        history::apply(conn, &write, 5).unwrap();
+    }
+
+    #[test]
+    fn suggestions_match_every_word_in_title_or_address_with_history_counts() {
+        let mut conn = db::open_in_memory();
+        add(
+            &mut conn,
+            BAR,
+            "Rust book",
+            "https://doc.rust-lang.org/book/",
+        );
+        add(
+            &mut conn,
+            OTHER,
+            "Same page again",
+            "https://doc.rust-lang.org/book/",
+        );
+        add(&mut conn, OTHER, "100% cotton", "https://shop.test/");
+        let work = folder(&mut conn, BAR, "Rust folder");
+        add(&mut conn, work, "Crates", "https://crates.io/");
+        visit(&mut conn, "https://doc.rust-lang.org/book/", true);
+        visit(&mut conn, "https://doc.rust-lang.org/book/", false);
+
+        let found = suggest_candidates(&conn, "RUST book").unwrap();
+        assert_eq!(
+            found.len(),
+            1,
+            "a page bookmarked twice comes once: {found:?}"
+        );
+        assert_eq!(found[0].url, "https://doc.rust-lang.org/book/");
+        assert_eq!(found[0].title, "Rust book");
+        assert_eq!((found[0].visit_count, found[0].typed_count), (2, 1));
+
+        // Never visited: zero counts. Folders never match.
+        let found = suggest_candidates(&conn, "crates").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].visit_count, found[0].last_visit), (0, 0));
+        assert!(suggest_candidates(&conn, "folder").unwrap().is_empty());
+
+        // % and _ are plain characters; empty text matches nothing.
+        assert_eq!(suggest_candidates(&conn, "100%").unwrap().len(), 1);
+        assert!(suggest_candidates(&conn, "1_0").unwrap().is_empty());
+        assert!(suggest_candidates(&conn, "  ").unwrap().is_empty());
+    }
+
+    #[test]
+    #[ignore = "timing; run by hand"]
+    fn suggestion_timing_on_5_000_bookmarks() {
+        let mut conn = db::open_in_memory();
+        let tx = conn.transaction().unwrap();
+        for i in 0..5_000i64 {
+            let url = format!("https://site{}.test/page/{i}", i % 700);
+            let title = format!("Page {i} about topic {}", i % 37);
+            insert(&tx, BAR + i % 2, KIND_PAGE, &title, Some(&url), i).unwrap();
+        }
+        tx.commit().unwrap();
+        for text in ["s", "topic 3", "no such thing"] {
+            let mut times: Vec<f64> = (0..50)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let found = suggest_candidates(&conn, text).unwrap();
+                    let _ = history::rank(found, text, 10_000);
+                    started.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{text:>14}: median {:.2} ms, p95 {:.2} ms",
+                times[25], times[47]
+            );
+        }
+        let started = std::time::Instant::now();
+        let snapshot = snapshot(&conn).unwrap();
+        println!(
+            "snapshot of 5 000: {:.2} ms ({} on the bar)",
+            started.elapsed().as_secs_f64() * 1000.0,
+            snapshot.bar.children.len()
+        );
     }
 }

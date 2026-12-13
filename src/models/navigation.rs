@@ -13,7 +13,8 @@ pub enum NavError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadOutcome {
     Success,
-    /// Superseded by another navigation or stopped by the user; not an error.
+    /// Superseded, stopped by the user, or ended without a page (a download, a 204 response);
+    /// not an error.
     Cancelled,
     Failed(NavError),
 }

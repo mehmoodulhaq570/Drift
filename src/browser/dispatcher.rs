@@ -2,29 +2,44 @@
 //! [`Command`]s and [`EngineEvent`]s into tab state changes and engine calls, and reports what the
 //! window must do as [`Effect`]s. No Windows calls here, so it is tested with a fake engine.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use tracing::{debug, error, info, warn};
 
 use super::{
+    bookmarks_page,
     commands::Command,
+    downloads::{Download, Downloads},
+    downloads_page,
     error_page::{self, ErrorPage},
     history_page::{self, PageRequest},
     navigation::{self, SearchEngine},
+    settings_page::{self, Changes},
     shortcuts,
 };
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
-    models::{EngineProcess, LoadOutcome, Rect, Session, SessionTab, TabId, VisitSource, url_host},
+    models::{
+        DownloadError, DownloadId, DownloadState, EngineProcess, LoadOutcome, Rect, Session,
+        SessionTab, TabId, Theme, VisitSource, url_host,
+        zoom::{self, DEFAULT_PERCENT},
+    },
     performance::policy::{LOADING_PROTECTION, TabAction, TabResourceInfo},
     services::{
         bookmarks::{self, BookmarkWrite, Snapshot},
+        downloads::DownloadWrite,
         history::{self, HistoryWrite},
         worker::{Job, ReplyTo},
     },
     tabs::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
-        manager::{HISTORY_URL, INTERNAL_HOST, NEW_TAB_URL, TabManager},
+        manager::{
+            BOOKMARKS_URL, DOWNLOADS_URL, HISTORY_URL, INTERNAL_HOST, NEW_TAB_URL, SETTINGS_URL,
+            TabManager,
+        },
     },
 };
 
@@ -64,6 +79,50 @@ pub enum Effect {
     Fatal(String),
     /// Work for the service worker: history writes, and queries from the history page.
     Service(Job),
+    /// Post to the bookmarks page in this tab (if it still shows it).
+    BookmarksPage {
+        tab: TabId,
+        post: BookmarksPost,
+    },
+    /// Post to the settings page in this tab (if it still shows it).
+    SettingsPage {
+        tab: TabId,
+        post: SettingsPost,
+    },
+    /// The settings page changed settings; the app applies and saves them (ADR 0013).
+    ChangeSettings(Changes),
+    /// The settings page asked to choose the download folder; the app shows the folder picker.
+    ChooseDownloadFolder,
+    /// A download started, progressed or changed state (ADR 0014): the toolbar button, the
+    /// flyout and open downloads pages show it.
+    DownloadChanged(DownloadId),
+    /// A download started: the flyout opens. `toggle`: the button was clicked.
+    ShowDownloads {
+        toggle: bool,
+    },
+    /// Opens a downloaded file, or shows it in its folder.
+    OpenFile {
+        path: String,
+        show: bool,
+    },
+}
+
+/// What the settings page is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPost {
+    /// The current settings.
+    Current,
+    /// The change was malformed and nothing was changed.
+    Rejected,
+}
+
+/// What the bookmarks page is sent outside the replies to its icon requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookmarksPost {
+    /// The whole tree (or that bookmarks aren't available).
+    Tree,
+    /// The address the user typed can't be bookmarked; nothing was changed.
+    Rejected,
 }
 
 /// Starts a fresh engine after the old one's browser process died.
@@ -83,6 +142,12 @@ pub struct Dispatcher {
     /// The latest bookmarks from the service worker; `None` until the database is open (or if it
     /// never opens), and then there is no star.
     bookmarks: Option<Snapshot>,
+    /// Page zoom per site other than 100 %, as stored (ADR 0012).
+    zoom_levels: HashMap<String, u16>,
+    /// Light or dark pages; given to a restarted engine too.
+    color_scheme: Theme,
+    /// This run's downloads (ADR 0014).
+    downloads: Downloads,
 }
 
 impl Dispatcher {
@@ -142,6 +207,9 @@ impl Dispatcher {
             first_view_logged: false,
             first_load_logged: false,
             bookmarks: None,
+            zoom_levels: HashMap::new(),
+            color_scheme: Theme::default(),
+            downloads: Downloads::default(),
         };
         dispatcher.effects.push(Effect::SyncAddress { force: true });
         dispatcher.sync_window_title();
@@ -154,6 +222,35 @@ impl Dispatcher {
 
     pub fn search(&self) -> &SearchEngine {
         &self.search
+    }
+
+    pub fn downloads(&self) -> &Downloads {
+        &self.downloads
+    }
+
+    /// The flyout opened: the button's "finished" dot goes.
+    pub fn mark_downloads_seen(&mut self) {
+        self.downloads.mark_seen();
+    }
+
+    /// For addresses typed from now on; the app re-renders the new-tab page.
+    pub fn set_search(&mut self, search: SearchEngine) {
+        self.search = search;
+    }
+
+    /// Where downloads are saved from now on.
+    pub fn set_download_folder(&mut self, folder: &std::path::Path) {
+        if let Err(e) = self.engine.set_download_folder(folder) {
+            warn!(error = %e, "couldn't set the download folder");
+        }
+    }
+
+    /// Light or dark pages (settings).
+    pub fn set_color_scheme(&mut self, theme: Theme) {
+        self.color_scheme = theme;
+        if let Err(e) = self.engine.set_color_scheme(theme) {
+            warn!(error = %e, "couldn't set the pages' color scheme");
+        }
     }
 
     /// What to save so the tabs come back after a restart or a crash.
@@ -241,6 +338,7 @@ impl Dispatcher {
                 is_pinned: tab.pinned,
                 is_audible: tab.audible,
                 is_capturing: false,
+                is_downloading: self.downloads.tab_is_downloading(tab.id),
                 loading_for: tab.loading.then(|| {
                     tab.load_started
                         .map_or(Duration::ZERO, |t| now.saturating_duration_since(t))
@@ -459,15 +557,29 @@ impl Dispatcher {
             }
             Command::FocusAddressBar => self.effects.push(Effect::EditAddress),
             Command::NewTab => self.open_tab(NEW_TAB_URL.to_owned()),
-            Command::OpenHistory => {
-                let open = self
-                    .tabs
-                    .iter()
-                    .find(|t| t.url == HISTORY_URL)
-                    .map(|t| t.id);
-                match open {
-                    Some(id) => self.activate_tab(id),
-                    None => self.open_tab(HISTORY_URL.to_owned()),
+            Command::OpenHistory => self.show_internal_page(HISTORY_URL),
+            Command::OpenBookmarks => self.show_internal_page(BOOKMARKS_URL),
+            Command::OpenSettings => self.show_internal_page(SETTINGS_URL),
+            Command::OpenDownloads => self.show_internal_page(DOWNLOADS_URL),
+            Command::ToggleDownloads => self.effects.push(Effect::ShowDownloads { toggle: true }),
+            Command::PauseDownload(id) => {
+                self.control_download(id, "pause", |e| e.pause_download(id))
+            }
+            Command::ResumeDownload(id) => {
+                self.control_download(id, "resume", |e| e.resume_download(id))
+            }
+            Command::CancelDownload(id) => {
+                self.control_download(id, "cancel", |e| e.cancel_download(id))
+            }
+            Command::OpenDownload(id) | Command::ShowDownload(id) => {
+                let show = matches!(command, Command::ShowDownload(_));
+                // Only a finished file opens; a running one can still be shown in its folder.
+                if let Some(d) = self.downloads.get(id).filter(|d| {
+                    d.state == DownloadState::Completed
+                        || (show && d.state != DownloadState::Cancelled)
+                }) {
+                    let path = d.path.clone();
+                    self.effects.push(Effect::OpenFile { path, show });
                 }
             }
             Command::ToggleBookmark => self.toggle_bookmark(),
@@ -479,6 +591,11 @@ impl Dispatcher {
                     })))
             }
             Command::ToggleBookmarkBar => self.effects.push(Effect::ToggleBookmarkBar),
+            Command::ZoomIn => self.zoom_active(zoom::zoom_in),
+            Command::ZoomOut => self.zoom_active(zoom::zoom_out),
+            Command::ZoomReset => self.zoom_active(|_| DEFAULT_PERCENT),
+            Command::Find => self.on_active("find", |e, tab| e.find(tab)),
+            Command::Print => self.on_active("print", |e, tab| e.print(tab)),
             Command::CloseTab(id) => self.close_tab(id),
             Command::CloseActiveTab => {
                 if let Some(id) = active {
@@ -588,6 +705,9 @@ impl Dispatcher {
     /// `window.open` / `target=_blank`: a new tab next to the opener, owning the page's popup.
     fn open_popup(&mut self, opener: TabId, url: String, request: NewWindowRequest) {
         let id = self.tabs.open_after(opener, url);
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.popup = true;
+        }
         // Whether the page navigates its popup or the tab loads the URL itself, it's a link.
         self.set_next_visit(id, VisitSource::Link);
         match self.engine.adopt_new_window(request, id, self.view_bounds) {
@@ -728,6 +848,7 @@ impl Dispatcher {
                 // Redirects keep their navigation's id, and its source.
                 if t.navigation != Some(navigation) {
                     t.visit = t.next_visit.take().unwrap_or(VisitSource::Link);
+                    t.url_before_load = (!t.showing_error).then(|| t.url.clone());
                 }
                 t.navigation = Some(navigation);
                 t.showing_error = false;
@@ -771,7 +892,7 @@ impl Dispatcher {
                             self.page_loaded(tab);
                         }
                     }
-                    LoadOutcome::Cancelled => {}
+                    LoadOutcome::Cancelled => self.restore_address(tab),
                     LoadOutcome::Failed(error) => {
                         if let Some(t) = self.tabs.get_mut(tab) {
                             t.history_url = None;
@@ -787,10 +908,13 @@ impl Dispatcher {
                 // Our error page reports about:blank; keep showing the URL that failed.
                 if let Some(t) = self.tabs.get_mut(tab).filter(|t| !t.showing_error) {
                     t.url = url;
+                    t.url_before_load = None;
                     self.on_tab_changed(tab);
                     self.address_changed_in_page(tab);
                 }
+                self.apply_site_zoom(tab);
             }
+            EngineEvent::ZoomChanged { tab, percent } => self.on_zoom_changed(tab, percent),
             EngineEvent::TitleChanged { tab, title } => {
                 if let Some(t) = self.tabs.get_mut(tab) {
                     t.title = title;
@@ -881,6 +1005,30 @@ impl Dispatcher {
                 }
             }
             EngineEvent::BrowserProcessExited => self.restart_engine(),
+            EngineEvent::DownloadStarted {
+                tab,
+                id,
+                url,
+                path,
+                mime,
+                total,
+            } => self.on_download_started(tab, id, url, path, mime, total),
+            EngineEvent::DownloadProgress {
+                id,
+                received,
+                total,
+            } => {
+                if self.downloads.progress(id, received, total) {
+                    self.effects.push(Effect::DownloadChanged(id));
+                }
+            }
+            EngineEvent::DownloadChanged {
+                id,
+                state,
+                error,
+                can_resume,
+                received,
+            } => self.on_download_changed(id, state, error, can_resume, received),
             // Only the active tab's view has focus, so its keys act on the active tab.
             EngineEvent::KeyPressed { chord, .. } => {
                 if let Some(command) = shortcuts::command_for(chord) {
@@ -904,6 +1052,9 @@ impl Dispatcher {
             tab.next_visit = Some(VisitSource::Reload);
         }
         let muted = tab.muted;
+        // A new view starts at 100 %; its first page gets its site's zoom.
+        tab.zoom = DEFAULT_PERCENT;
+        tab.zoom_host = None;
         if !self.first_view_logged {
             self.first_view_logged = true;
             info!(ms = self.started.elapsed().as_millis(), "first view ready");
@@ -920,6 +1071,123 @@ impl Dispatcher {
         if let Some(url) = pending {
             self.load(id, url);
         }
+    }
+
+    // ---- Zoom ----------------------------------------------------------------------------
+
+    /// The stored zoom levels arrived from the worker: tabs already showing those sites get them.
+    pub fn set_zoom_levels(&mut self, levels: Vec<(String, u16)>) {
+        self.zoom_levels = levels.into_iter().collect();
+        let live: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| t.lifecycle.has_view())
+            .map(|t| t.id)
+            .collect();
+        for id in live {
+            if let Some(t) = self.tabs.get_mut(id) {
+                t.zoom_host = None;
+            }
+            self.apply_site_zoom(id);
+        }
+    }
+
+    /// The active tab's zoom when it isn't 100 % (the address bar shows it).
+    pub fn active_zoom(&self) -> Option<u16> {
+        self.tabs
+            .active()
+            .filter(|t| t.lifecycle.has_view() && t.zoom != DEFAULT_PERCENT)
+            .map(|t| t.zoom)
+    }
+
+    fn site_zoom(&self, host: &str) -> u16 {
+        self.zoom_levels
+            .get(host)
+            .copied()
+            .unwrap_or(DEFAULT_PERCENT)
+    }
+
+    /// Ctrl+Plus/Minus/0 on the active tab; the new zoom is saved for its site.
+    fn zoom_active(&mut self, step: impl FnOnce(u16) -> u16) {
+        let Some(t) = self.tabs.active().filter(|t| t.lifecycle.has_view()) else {
+            return;
+        };
+        let (id, percent) = (t.id, step(t.zoom));
+        if percent != t.zoom {
+            self.set_zoom(id, percent);
+            self.on_zoom_changed(id, percent);
+        }
+    }
+
+    /// Zooms a view and records it. The engine doesn't reliably report zoom it was told to set,
+    /// so `ZoomChanged` is only relied on for zoom changed in the page (Ctrl+wheel, pinch).
+    fn set_zoom(&mut self, id: TabId, percent: u16) {
+        self.warn_on_err(id, "zoom", |e, tab| e.set_zoom(tab, percent));
+        if let Some(t) = self.tabs.get_mut(id) {
+            t.zoom = percent;
+        }
+        if self.tabs.active_id() == Some(id) {
+            self.effects.push(Effect::Repaint);
+        }
+    }
+
+    /// The tab's page changed: if it is from another site than its zoom belongs to, it gets
+    /// that site's zoom.
+    fn apply_site_zoom(&mut self, id: TabId) {
+        let Some(t) = self.tabs.get(id).filter(|t| t.lifecycle.has_view()) else {
+            return;
+        };
+        let host = url_host(&t.url);
+        if t.zoom_host.as_deref() == Some(host.as_str()) {
+            return;
+        }
+        let (current, target) = (t.zoom, self.site_zoom(&host));
+        if let Some(t) = self.tabs.get_mut(id) {
+            t.zoom_host = Some(host);
+        }
+        if target != current {
+            self.set_zoom(id, target);
+        }
+    }
+
+    /// A tab's zoom changed (Ctrl+Plus/Minus/0, or Ctrl+wheel in the page): save it for the site
+    /// and give it to the other tabs on that site.
+    fn on_zoom_changed(&mut self, id: TabId, percent: u16) {
+        let Some(t) = self.tabs.get_mut(id) else {
+            return;
+        };
+        t.zoom = percent;
+        let host = t.zoom_host.clone();
+        if self.tabs.active_id() == Some(id) {
+            self.effects.push(Effect::Repaint);
+        }
+        let Some(host) = host else {
+            return;
+        };
+        if self.site_zoom(&host) == percent {
+            return;
+        }
+        if percent == DEFAULT_PERCENT {
+            self.zoom_levels.remove(&host);
+        } else {
+            self.zoom_levels.insert(host.clone(), percent);
+        }
+        let others: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                t.id != id
+                    && t.lifecycle.has_view()
+                    && t.zoom != percent
+                    && t.zoom_host.as_deref() == Some(host.as_str())
+            })
+            .map(|t| t.id)
+            .collect();
+        for other in others {
+            self.set_zoom(other, percent);
+        }
+        self.effects
+            .push(Effect::Service(Job::SetZoom { host, percent }));
     }
 
     // ---- History -------------------------------------------------------------------------
@@ -1033,14 +1301,215 @@ impl Dispatcher {
             })));
     }
 
+    /// Switches to a tab already showing this internal page, else opens one.
+    fn show_internal_page(&mut self, url: &'static str) {
+        let open = self.tabs.iter().find(|t| t.url == url).map(|t| t.id);
+        match open {
+            Some(id) => self.activate_tab(id),
+            None => self.open_tab(url.to_owned()),
+        }
+    }
+
     /// A message from an internal page (the engine passes on only those). Only the history
-    /// page, still showing in that tab, may ask anything (ADR 0009).
+    /// and bookmarks pages, each still showing in that tab, may ask anything (ADR 0009, 0011).
     fn on_page_message(&mut self, tab: TabId, source: &str, json: &str) {
-        let is_history = |url: &str| history::without_fragment(url) == HISTORY_URL;
-        if !is_history(source) || !self.tabs.get(tab).is_some_and(|t| is_history(&t.url)) {
-            debug!(?tab, "ignored a message from an internal page");
+        let source = history::without_fragment(source);
+        let shown = self
+            .tabs
+            .get(tab)
+            .is_some_and(|t| history::without_fragment(&t.url) == source);
+        match source {
+            HISTORY_URL if shown => self.on_history_message(tab, json),
+            BOOKMARKS_URL if shown => self.on_bookmarks_message(tab, json),
+            SETTINGS_URL if shown => self.on_settings_message(tab, json),
+            DOWNLOADS_URL if shown => self.on_downloads_message(tab, json),
+            _ => debug!(?tab, "ignored a message from an internal page"),
+        }
+    }
+
+    fn on_bookmarks_message(&mut self, tab: TabId, json: &str) {
+        let Some(request) = bookmarks_page::parse(json) else {
+            warn!(?tab, "ignored an unknown request from the bookmarks page");
+            return;
+        };
+        match request {
+            bookmarks_page::PageRequest::Tree => self.effects.push(Effect::BookmarksPage {
+                tab,
+                post: BookmarksPost::Tree,
+            }),
+            bookmarks_page::PageRequest::Icons { id, hosts } => {
+                let to = ReplyTo { tab, request: id };
+                self.effects
+                    .push(Effect::Service(Job::SiteIcons { to, hosts }));
+            }
+            bookmarks_page::PageRequest::Write(write) => {
+                match complete_address(write, &self.search) {
+                    Some(write) => self.effects.push(Effect::Service(Job::Bookmarks(write))),
+                    None => self.effects.push(Effect::BookmarksPage {
+                        tab,
+                        post: BookmarksPost::Rejected,
+                    }),
+                }
+            }
+            bookmarks_page::PageRequest::Open { url, new_tab } => {
+                self.open_from_page(tab, &url, new_tab)
+            }
+        }
+    }
+
+    fn on_downloads_message(&mut self, tab: TabId, json: &str) {
+        let Some(request) = downloads_page::parse(json) else {
+            warn!(?tab, "ignored an unknown request from the downloads page");
+            return;
+        };
+        let job = match request {
+            downloads_page::PageRequest::List => Job::DownloadsQuery {
+                to: ReplyTo { tab, request: 0 },
+            },
+            downloads_page::PageRequest::Pause(id) => {
+                return self.execute(Command::PauseDownload(id));
+            }
+            downloads_page::PageRequest::Resume(id) => {
+                return self.execute(Command::ResumeDownload(id));
+            }
+            downloads_page::PageRequest::Cancel(id) => {
+                return self.execute(Command::CancelDownload(id));
+            }
+            downloads_page::PageRequest::Open { id, show } => Job::DownloadFile { id, show },
+            downloads_page::PageRequest::Remove(ids) => Job::Downloads(DownloadWrite::Remove(ids)),
+            downloads_page::PageRequest::Clear => {
+                let finished: Vec<DownloadId> = self
+                    .downloads
+                    .iter()
+                    .filter(|d| !d.state.is_active())
+                    .map(|d| d.id)
+                    .collect();
+                for id in finished {
+                    self.downloads.remove(id);
+                }
+                self.effects.push(Effect::Repaint);
+                Job::Downloads(DownloadWrite::Clear)
+            }
+        };
+        self.effects.push(Effect::Service(job));
+    }
+
+    fn on_download_started(
+        &mut self,
+        tab: TabId,
+        id: DownloadId,
+        url: String,
+        path: String,
+        mime: String,
+        total: Option<u64>,
+    ) {
+        info!(?tab, ?id, ?total, "download started");
+        self.effects
+            .push(Effect::Service(Job::Downloads(DownloadWrite::Started {
+                key: id,
+                url: url.clone(),
+                path: path.clone(),
+                mime,
+                total,
+            })));
+        self.downloads.started(Download {
+            id,
+            tab,
+            url: url.clone(),
+            path,
+            total,
+            received: 0,
+            state: DownloadState::InProgress,
+            error: None,
+            can_resume: false,
+        });
+        self.effects.push(Effect::DownloadChanged(id));
+        self.effects.push(Effect::ShowDownloads { toggle: false });
+        // A tab a page opened only to download (a link with target=_blank) shows nothing: close
+        // it, as other browsers do. The engine keeps its view until the download ends.
+        let blank = self.tabs.get(tab).is_some_and(|t| {
+            t.popup
+                && !t.can_go_back
+                && (t.url == url || t.url.is_empty() || t.url == "about:blank")
+        });
+        if blank && self.tabs.len() > 1 {
+            debug!(?tab, "closing the tab that only downloaded");
+            self.close_tab(tab);
+        }
+    }
+
+    /// A navigation ended without a new page: the address shows the page that stayed.
+    fn restore_address(&mut self, tab: TabId) {
+        let Some(t) = self.tabs.get_mut(tab) else {
+            return;
+        };
+        let Some(url) = t.url_before_load.take() else {
+            return;
+        };
+        t.url = url;
+        self.on_tab_changed(tab);
+        self.address_changed_in_page(tab);
+    }
+
+    fn on_download_changed(
+        &mut self,
+        id: DownloadId,
+        state: DownloadState,
+        error: Option<DownloadError>,
+        can_resume: bool,
+        received: u64,
+    ) {
+        if !self
+            .downloads
+            .changed(id, state, error, can_resume, received)
+        {
             return;
         }
+        info!(?id, ?state, ?error, "download changed");
+        self.effects
+            .push(Effect::Service(Job::Downloads(DownloadWrite::Changed {
+                key: id,
+                state,
+                error,
+                received,
+            })));
+        self.effects.push(Effect::DownloadChanged(id));
+    }
+
+    fn control_download(
+        &mut self,
+        id: DownloadId,
+        what: &str,
+        call: impl FnOnce(&mut dyn Engine) -> Result<(), EngineError>,
+    ) {
+        if let Err(e) = call(self.engine.as_mut()) {
+            warn!(?id, error = %e, "couldn't {what} the download");
+        }
+    }
+
+    fn on_settings_message(&mut self, tab: TabId, json: &str) {
+        match settings_page::parse(json) {
+            Some(settings_page::PageRequest::Get) => self.effects.push(Effect::SettingsPage {
+                tab,
+                post: SettingsPost::Current,
+            }),
+            Some(settings_page::PageRequest::Change(changes)) => {
+                self.effects.push(Effect::ChangeSettings(changes))
+            }
+            Some(settings_page::PageRequest::ChooseDownloadFolder) => {
+                self.effects.push(Effect::ChooseDownloadFolder)
+            }
+            None => {
+                warn!(?tab, "ignored an unknown request from the settings page");
+                self.effects.push(Effect::SettingsPage {
+                    tab,
+                    post: SettingsPost::Rejected,
+                });
+            }
+        }
+    }
+
+    fn on_history_message(&mut self, tab: TabId, json: &str) {
         let Some(request) = history_page::parse(json) else {
             warn!(?tab, "ignored an unknown request from the history page");
             return;
@@ -1056,24 +1525,27 @@ impl Dispatcher {
                 self.effects
                     .push(Effect::Service(Job::HistoryDelete { to, visits }));
             }
-            PageRequest::Open { url, new_tab } => {
-                // Only what history could contain; never a script or another internal page.
-                let Some(url) = history_url(&url) else {
-                    warn!(
-                        ?tab,
-                        "the history page asked to open an address it can't contain"
-                    );
-                    return;
-                };
-                if new_tab {
-                    let id = self.tabs.open_after(tab, url);
-                    self.set_next_visit(id, VisitSource::Link);
-                    self.effects.push(Effect::Repaint);
-                } else {
-                    self.set_next_visit(tab, VisitSource::Link);
-                    self.load(tab, url);
-                }
-            }
+            PageRequest::Open { url, new_tab } => self.open_from_page(tab, &url, new_tab),
+        }
+    }
+
+    /// An internal page opens an entry it can't link to itself (`file://`). Only what history
+    /// or bookmarks could contain; never a script or another internal page.
+    fn open_from_page(&mut self, tab: TabId, url: &str, new_tab: bool) {
+        let Some(url) = history_url(url) else {
+            warn!(
+                ?tab,
+                "an internal page asked to open an address it can't contain"
+            );
+            return;
+        };
+        if new_tab {
+            let id = self.tabs.open_after(tab, url);
+            self.set_next_visit(id, VisitSource::Link);
+            self.effects.push(Effect::Repaint);
+        } else {
+            self.set_next_visit(tab, VisitSource::Link);
+            self.load(tab, url);
         }
     }
 
@@ -1113,6 +1585,7 @@ impl Dispatcher {
         match (self.restart_engine)() {
             Ok(engine) => {
                 self.engine = engine;
+                self.set_color_scheme(self.color_scheme);
                 // Every view is gone. The active tab gets a new one when the engine is Ready;
                 // the others when they are next shown.
                 let ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
@@ -1179,6 +1652,60 @@ impl Dispatcher {
 /// `url` as stored in history, or `None` for pages it skips (Drift's own pages included).
 fn history_url(url: &str) -> Option<String> {
     history::recordable_url(url).filter(|u| !url_host(u).eq_ignore_ascii_case(INTERNAL_HOST))
+}
+
+/// An address typed on the bookmarks page, completed as the address bar would (`example.com`
+/// → `https://example.com`). `None` for text that isn't an address Drift can bookmark: a search,
+/// a script, an internal page.
+fn bookmark_address(typed: &str, search: &SearchEngine) -> Option<String> {
+    match navigation::resolve(typed, search) {
+        Ok(navigation::Resolved::Url(url)) => history_url(&canonical_web_url(&url)),
+        _ => None,
+    }
+}
+
+/// A web address as the engine reports it once loaded, so the star finds it: scheme and host in
+/// lower case, and `/` for an empty path (`HTTPS://Example.com?q` → `https://example.com/?q`).
+/// Other addresses are returned as they are.
+fn canonical_web_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return url.to_owned();
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    // Only the host is lower-cased, not a user name or password before `@`.
+    let authority = match authority.rsplit_once('@') {
+        Some((user, host)) => format!("{user}@{}", host.to_ascii_lowercase()),
+        None => authority.to_ascii_lowercase(),
+    };
+    let slash = if tail.starts_with('/') { "" } else { "/" };
+    format!("{scheme}://{authority}{slash}{tail}")
+}
+
+/// Completes the address in an add or edit from the bookmarks page; `None` if it can't be
+/// bookmarked.
+fn complete_address(write: BookmarkWrite, search: &SearchEngine) -> Option<BookmarkWrite> {
+    Some(match write {
+        BookmarkWrite::Add { parent, title, url } => BookmarkWrite::Add {
+            parent,
+            title,
+            url: bookmark_address(&url, search)?,
+        },
+        BookmarkWrite::Edit {
+            id,
+            title,
+            url: Some(url),
+        } => BookmarkWrite::Edit {
+            id,
+            title,
+            url: Some(bookmark_address(&url, search)?),
+        },
+        other => other,
+    })
 }
 
 #[cfg(test)]
@@ -1426,6 +1953,119 @@ mod tests {
         assert_eq!(d.note_overdue_loads(later), 1, "a new load is noted again");
     }
 
+    fn download_started(d: &mut Dispatcher, tab: u64, id: u64, url: &str) {
+        d.handle(EngineEvent::DownloadStarted {
+            tab: TabId(tab),
+            id: DownloadId(id),
+            url: url.into(),
+            path: format!(r"C:\Downloads\{id}.zip"),
+            mime: "application/zip".into(),
+            total: Some(100),
+        });
+    }
+
+    #[test]
+    fn downloads_are_listed_saved_and_keep_their_tab_awake() {
+        let (mut d, engine) = running();
+        d.take_effects();
+        download_started(&mut d, 1, 1, "https://a.test/1.zip");
+        assert!(d.downloads().tab_is_downloading(TabId(1)));
+        let effects = d.take_effects();
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            Effect::Service(Job::Downloads(DownloadWrite::Started {
+                key: DownloadId(1),
+                ..
+            }))
+        )));
+        assert!(effects.contains(&Effect::ShowDownloads { toggle: false }));
+        assert_eq!(d.tabs().len(), 1, "a page's own tab stays open");
+
+        d.handle(EngineEvent::DownloadProgress {
+            id: DownloadId(1),
+            received: 50,
+            total: Some(100),
+        });
+        assert_eq!(
+            d.take_effects(),
+            vec![Effect::DownloadChanged(DownloadId(1))]
+        );
+
+        d.execute(Command::PauseDownload(DownloadId(1)));
+        d.execute(Command::CancelDownload(DownloadId(1)));
+        assert!(engine.take_calls().ends_with(&[
+            Call::PauseDownload(DownloadId(1)),
+            Call::CancelDownload(DownloadId(1))
+        ]));
+        d.handle(EngineEvent::DownloadChanged {
+            id: DownloadId(1),
+            state: DownloadState::Completed,
+            error: None,
+            can_resume: false,
+            received: 100,
+        });
+        assert!(!d.downloads().tab_is_downloading(TabId(1)));
+        assert!(d.take_effects().iter().any(|e| matches!(
+            e,
+            Effect::Service(Job::Downloads(DownloadWrite::Changed {
+                state: DownloadState::Completed,
+                ..
+            }))
+        )));
+        d.execute(Command::OpenDownload(DownloadId(1)));
+        d.execute(Command::ShowDownload(DownloadId(9)));
+        assert_eq!(
+            d.take_effects(),
+            vec![Effect::OpenFile {
+                path: r"C:\Downloads\1.zip".into(),
+                show: false
+            }]
+        );
+    }
+
+    #[test]
+    fn a_link_that_downloads_leaves_the_page_as_it_was() {
+        let (mut d, _engine) = running();
+        start(&mut d, 1, 1, "https://a.test/");
+        d.handle(EngineEvent::SourceChanged {
+            tab: TabId(1),
+            url: "https://a.test/".into(),
+        });
+        finish(&mut d, 1, 1, LoadOutcome::Success);
+        start(&mut d, 1, 2, "https://a.test/f.zip");
+        assert_eq!(d.tabs().get(TabId(1)).unwrap().url, "https://a.test/f.zip");
+        // WebView2 ends it as aborted (Cancelled); the download is reported just after.
+        finish(&mut d, 1, 2, LoadOutcome::Cancelled);
+        let t = d.tabs().get(TabId(1)).unwrap();
+        assert!(!t.showing_error && !t.loading);
+        assert_eq!(t.url, "https://a.test/");
+
+        // A page that commits and is then stopped keeps its own address.
+        start(&mut d, 1, 3, "https://b.test/");
+        d.handle(EngineEvent::SourceChanged {
+            tab: TabId(1),
+            url: "https://b.test/".into(),
+        });
+        finish(&mut d, 1, 3, LoadOutcome::Cancelled);
+        assert_eq!(d.tabs().get(TabId(1)).unwrap().url, "https://b.test/");
+    }
+
+    #[test]
+    fn a_popup_that_only_downloads_closes() {
+        let (mut d, _engine) = running();
+        d.handle(EngineEvent::NewWindowRequested {
+            opener: TabId(1),
+            url: "https://a.test/f.zip".into(),
+            request: NewWindowRequest(1),
+        });
+        let popup = active(&d);
+        assert_eq!(d.tabs().len(), 2);
+        download_started(&mut d, popup.0, 1, "https://a.test/f.zip");
+        assert_eq!(d.tabs().len(), 1);
+        assert!(d.tabs().get(popup).is_none());
+        assert!(d.downloads().get(DownloadId(1)).is_some(), "still listed");
+    }
+
     #[test]
     fn popups_are_adopted_next_to_their_opener() {
         let (mut d, engine) = running();
@@ -1483,7 +2123,11 @@ mod tests {
         });
         engine.take_calls();
         d.handle(EngineEvent::BrowserProcessExited);
-        assert_eq!(engine.take_calls(), vec![Call::CloseAll]);
+        // The new engine gets the pages' color scheme again.
+        assert_eq!(
+            engine.take_calls(),
+            vec![Call::CloseAll, Call::ColorScheme(Theme::System)]
+        );
         d.handle(EngineEvent::Ready);
         assert_eq!(engine.take_calls(), vec![Call::CreateView(TabId(1))]);
         d.handle(EngineEvent::ViewReady(TabId(1)));
@@ -2198,6 +2842,344 @@ mod tests {
         assert_eq!(
             engine.take_calls(),
             vec![Call::Navigate(TabId(1), "file:///C:/notes.html".into())]
+        );
+    }
+
+    // ---- Zoom ----------------------------------------------------------------------------
+
+    fn zoomed(d: &mut Dispatcher, tab: u64, percent: u16) {
+        d.handle(EngineEvent::ZoomChanged {
+            tab: TabId(tab),
+            percent,
+        });
+    }
+
+    fn zoom_jobs(d: &mut Dispatcher) -> Vec<Job> {
+        jobs(d)
+            .into_iter()
+            .filter(|j| matches!(j, Job::SetZoom { .. }))
+            .collect()
+    }
+
+    fn zoom_calls(engine: &FakeEngine) -> Vec<Call> {
+        engine
+            .take_calls()
+            .into_iter()
+            .filter(|c| matches!(c, Call::SetZoom(..)))
+            .collect()
+    }
+
+    #[test]
+    fn zoom_is_saved_per_site_and_applied_when_the_site_changes() {
+        let (mut d, engine) = running();
+        source(&mut d, 1, "https://a.test/one");
+        assert_eq!(zoom_calls(&engine), vec![], "100 % is the default");
+
+        d.take_effects();
+        d.execute(Command::ZoomIn);
+        assert_eq!(zoom_calls(&engine), vec![Call::SetZoom(TabId(1), 110)]);
+        assert_eq!(
+            zoom_jobs(&mut d),
+            vec![Job::SetZoom {
+                host: "a.test".into(),
+                percent: 110
+            }]
+        );
+        assert_eq!(d.active_zoom(), Some(110));
+        // If the engine reports the zoom it was told to set, nothing more happens.
+        zoomed(&mut d, 1, 110);
+        assert_eq!(zoom_jobs(&mut d), vec![]);
+
+        // Same site: nothing to do. Another site: its own zoom (100 %).
+        source(&mut d, 1, "https://a.test/two");
+        assert_eq!(zoom_calls(&engine), vec![]);
+        source(&mut d, 1, "https://b.test/");
+        assert_eq!(zoom_calls(&engine), vec![Call::SetZoom(TabId(1), 100)]);
+        assert_eq!(zoom_jobs(&mut d), vec![], "b.test was at 100 % already");
+        assert_eq!(d.active_zoom(), None);
+
+        // Back on a.test: its saved zoom.
+        source(&mut d, 1, "https://a.test/three");
+        assert_eq!(zoom_calls(&engine), vec![Call::SetZoom(TabId(1), 110)]);
+    }
+
+    #[test]
+    fn ctrl_wheel_zoom_is_saved_and_reset_forgets_it() {
+        let (mut d, engine) = running();
+        source(&mut d, 1, "https://a.test/");
+        d.take_effects();
+        // Ctrl+wheel in the page: the engine reports it, Drift only records it.
+        zoomed(&mut d, 1, 133);
+        assert_eq!(
+            zoom_jobs(&mut d),
+            vec![Job::SetZoom {
+                host: "a.test".into(),
+                percent: 133
+            }]
+        );
+        // Between steps, Ctrl+Minus goes to the next step down; Ctrl+0 forgets the site's zoom.
+        d.execute(Command::ZoomOut);
+        assert_eq!(zoom_calls(&engine), vec![Call::SetZoom(TabId(1), 125)]);
+        d.execute(Command::ZoomReset);
+        assert_eq!(zoom_calls(&engine), vec![Call::SetZoom(TabId(1), 100)]);
+        let saved = |percent| Job::SetZoom {
+            host: "a.test".into(),
+            percent,
+        };
+        assert_eq!(zoom_jobs(&mut d), vec![saved(125), saved(100)]);
+        // Already at 100 %: Ctrl+0 does nothing.
+        d.execute(Command::ZoomReset);
+        assert_eq!(zoom_calls(&engine), vec![]);
+    }
+
+    #[test]
+    fn other_tabs_on_the_site_follow_and_new_views_start_from_the_saved_zoom() {
+        let (mut d, engine) = running();
+        source(&mut d, 1, "https://a.test/");
+        d.execute(Command::NewTab);
+        let second = active(&d);
+        d.handle(EngineEvent::ViewReady(second));
+        source(&mut d, second.0, "https://a.test/other");
+        engine.take_calls();
+        zoomed(&mut d, second.0, 150);
+        assert_eq!(zoom_calls(&engine), vec![Call::SetZoom(TabId(1), 150)]);
+
+        // Stored levels arriving at startup reach tabs already showing those sites.
+        let (mut d, engine) = running();
+        source(&mut d, 1, "https://c.test/");
+        engine.take_calls();
+        d.set_zoom_levels(vec![("c.test".into(), 80)]);
+        assert_eq!(zoom_calls(&engine), vec![Call::SetZoom(TabId(1), 80)]);
+        zoomed(&mut d, 1, 80);
+        assert_eq!(zoom_jobs(&mut d), vec![], "loaded, not changed");
+    }
+
+    #[test]
+    fn find_and_print_go_to_the_active_page() {
+        let (mut d, engine) = running();
+        d.execute(Command::Find);
+        d.execute(Command::Print);
+        assert_eq!(
+            engine.take_calls(),
+            vec![Call::Find(TabId(1)), Call::Print(TabId(1))]
+        );
+    }
+
+    // ---- Bookmarks page -------------------------------------------------------------------
+
+    fn bookmarks_effects(d: &mut Dispatcher) -> Vec<Effect> {
+        d.take_effects()
+            .into_iter()
+            .filter(|e| matches!(e, Effect::Service(_) | Effect::BookmarksPage { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn settings_page_reads_and_changes_settings_only_from_itself() {
+        let (mut d, _engine) = running();
+        d.execute(Command::OpenSettings);
+        let page = active(&d);
+        assert_eq!(
+            d.tabs().get(page).unwrap().display_url(),
+            "drift://settings"
+        );
+        d.take_effects();
+        let n = page.0;
+        message(&mut d, n, SETTINGS_URL, r#"{"type":"get"}"#);
+        assert_eq!(
+            d.take_effects(),
+            vec![Effect::SettingsPage {
+                tab: page,
+                post: SettingsPost::Current
+            }]
+        );
+        message(
+            &mut d,
+            n,
+            SETTINGS_URL,
+            r#"{"type":"change","changes":{"theme":"dark"}}"#,
+        );
+        assert_eq!(
+            d.take_effects(),
+            vec![Effect::ChangeSettings(Changes {
+                theme: Some(Theme::Dark),
+                ..Changes::default()
+            })]
+        );
+        message(
+            &mut d,
+            n,
+            SETTINGS_URL,
+            r#"{"type":"change","changes":{"x":1}}"#,
+        );
+        assert_eq!(
+            d.take_effects(),
+            vec![Effect::SettingsPage {
+                tab: page,
+                post: SettingsPost::Rejected
+            }]
+        );
+        // Another page (here: another internal page) can't change settings.
+        message(
+            &mut d,
+            1,
+            SETTINGS_URL,
+            r#"{"type":"change","changes":{"theme":"dark"}}"#,
+        );
+        message(
+            &mut d,
+            n,
+            HISTORY_URL,
+            r#"{"type":"change","changes":{"theme":"dark"}}"#,
+        );
+        assert_eq!(d.take_effects(), vec![]);
+    }
+
+    #[test]
+    fn ctrl_shift_o_opens_the_bookmarks_page_once() {
+        let (mut d, _engine) = running();
+        d.execute(Command::OpenBookmarks);
+        let page = active(&d);
+        assert_eq!(
+            d.tabs().get(page).unwrap().display_url(),
+            "drift://bookmarks"
+        );
+        d.execute(Command::ActivateTab(TabId(1)));
+        d.execute(Command::OpenBookmarks);
+        assert_eq!(active(&d), page);
+        assert_eq!(d.tabs().len(), 2);
+    }
+
+    #[test]
+    fn only_the_bookmarks_page_still_shown_in_its_tab_may_change_bookmarks() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, BOOKMARKS_URL);
+        d.take_effects();
+        message(&mut d, 1, BOOKMARKS_URL, r#"{"type":"tree"}"#);
+        assert_eq!(
+            bookmarks_effects(&mut d),
+            vec![Effect::BookmarksPage {
+                tab: TabId(1),
+                post: BookmarksPost::Tree
+            }]
+        );
+        let delete = r#"{"type":"delete","ids":[7]}"#;
+        message(&mut d, 1, BOOKMARKS_URL, delete);
+        assert_eq!(
+            jobs(&mut d),
+            vec![Job::Bookmarks(BookmarkWrite::Delete { ids: vec![7] })]
+        );
+
+        // The history page can't send bookmark requests, nor the bookmarks page history ones.
+        message(&mut d, 1, HISTORY_URL, delete);
+        message(&mut d, 1, BOOKMARKS_URL, QUERY);
+        assert_eq!(bookmarks_effects(&mut d), vec![]);
+
+        // A tab that has moved on gets nothing.
+        load_page(&mut d, 1, 2, "https://example.com/");
+        d.take_effects();
+        message(&mut d, 1, BOOKMARKS_URL, delete);
+        assert_eq!(bookmarks_effects(&mut d), vec![]);
+    }
+
+    #[test]
+    fn typed_addresses_are_completed_and_others_rejected() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, BOOKMARKS_URL);
+        d.take_effects();
+        message(
+            &mut d,
+            1,
+            BOOKMARKS_URL,
+            r#"{"type":"add","parent":1,"title":"Ex","url":"example.com/a"}"#,
+        );
+        message(
+            &mut d,
+            1,
+            BOOKMARKS_URL,
+            r#"{"type":"edit","id":3,"title":"Ex","url":"localhost:8080"}"#,
+        );
+        message(
+            &mut d,
+            1,
+            BOOKMARKS_URL,
+            r#"{"type":"edit","id":3,"title":"Only a title","url":null}"#,
+        );
+        assert_eq!(
+            jobs(&mut d),
+            vec![
+                Job::Bookmarks(BookmarkWrite::Add {
+                    parent: 1,
+                    title: "Ex".into(),
+                    url: "https://example.com/a".into()
+                }),
+                Job::Bookmarks(BookmarkWrite::Edit {
+                    id: 3,
+                    title: "Ex".into(),
+                    url: Some("http://localhost:8080/".into())
+                }),
+                Job::Bookmarks(BookmarkWrite::Edit {
+                    id: 3,
+                    title: "Only a title".into(),
+                    url: None
+                }),
+            ]
+        );
+        for url in [
+            "javascript:alert(1)",
+            "drift://history",
+            "two words",
+            "data:text/html,x",
+        ] {
+            let json = format!(r#"{{"type":"add","parent":1,"title":"x","url":"{url}"}}"#);
+            message(&mut d, 1, BOOKMARKS_URL, &json);
+            assert_eq!(
+                bookmarks_effects(&mut d),
+                vec![Effect::BookmarksPage {
+                    tab: TabId(1),
+                    post: BookmarksPost::Rejected
+                }],
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn web_addresses_are_made_canonical_like_the_engine_reports_them() {
+        for (typed, canonical) in [
+            ("https://example.com", "https://example.com/"),
+            (
+                "HTTPS://Example.COM/Path?Q=1",
+                "https://example.com/Path?Q=1",
+            ),
+            ("http://a.test?x#y", "http://a.test/?x#y"),
+            ("http://User@Host.test:81", "http://User@host.test:81/"),
+            ("file:///C:/A.html", "file:///C:/A.html"),
+        ] {
+            assert_eq!(canonical_web_url(typed), canonical, "{typed}");
+        }
+    }
+
+    #[test]
+    fn icon_requests_go_to_the_worker_with_the_page_request_id() {
+        let (mut d, _engine) = running();
+        load_page(&mut d, 1, 1, BOOKMARKS_URL);
+        d.take_effects();
+        message(
+            &mut d,
+            1,
+            BOOKMARKS_URL,
+            r#"{"type":"icons","id":4,"hosts":["a.test"]}"#,
+        );
+        assert_eq!(
+            jobs(&mut d),
+            vec![Job::SiteIcons {
+                to: ReplyTo {
+                    tab: TabId(1),
+                    request: 4
+                },
+                hosts: vec!["a.test".into()]
+            }]
         );
     }
 

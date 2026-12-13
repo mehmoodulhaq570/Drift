@@ -6,6 +6,7 @@ pub mod clock;
 pub mod keyboard;
 pub mod paths;
 pub mod process;
+pub mod shell;
 pub mod window;
 
 use windows::Win32::{

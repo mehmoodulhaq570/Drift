@@ -4,7 +4,7 @@
 use std::{collections::VecDeque, rc::Rc, time::Instant};
 
 use super::lifecycle::Lifecycle;
-use crate::models::{TabId, VisitSource};
+use crate::models::{TabId, VisitSource, zoom::DEFAULT_PERCENT};
 
 /// Host Drift's internal pages are served from (a virtual host mapped to a local folder).
 pub const INTERNAL_HOST: &str = "drift.internal";
@@ -14,12 +14,21 @@ pub const NEW_TAB_URL: &str = "https://drift.internal/newtab.html";
 pub const PERFORMANCE_URL: &str = "https://drift.internal/performance.html";
 /// The history page: visits by day, search and delete.
 pub const HISTORY_URL: &str = "https://drift.internal/history.html";
+/// The bookmarks manager: folders, search, edit, move and delete.
+pub const BOOKMARKS_URL: &str = "https://drift.internal/bookmarks.html";
+/// Downloads: this run's and earlier ones, with their controls.
+pub const DOWNLOADS_URL: &str = "https://drift.internal/downloads.html";
+/// Settings: startup, appearance, search engine and memory.
+pub const SETTINGS_URL: &str = "https://drift.internal/settings.html";
 
 /// Drift's internal pages: the `drift://` name the user types and sees, and the URL served.
-const INTERNAL_PAGES: [(&str, &str); 3] = [
+const INTERNAL_PAGES: [(&str, &str); 6] = [
     ("drift://newtab", NEW_TAB_URL),
     ("drift://performance", PERFORMANCE_URL),
     ("drift://history", HISTORY_URL),
+    ("drift://bookmarks", BOOKMARKS_URL),
+    ("drift://settings", SETTINGS_URL),
+    ("drift://downloads", DOWNLOADS_URL),
 ];
 
 /// The served URL for a `drift://` name (case-insensitive, trailing `/` allowed).
@@ -81,6 +90,10 @@ pub struct BrowserTab {
     pub load_overdue: bool,
     /// Set while a Drift error page is shown instead of `url`.
     pub showing_error: bool,
+    /// The address before the current navigation started, until the new page commits: shown
+    /// again if the navigation is cancelled (stopped, or it was a download), which leaves the
+    /// page as it was.
+    pub url_before_load: Option<String>,
     /// The next navigation is our own error page, not a user navigation.
     pub expect_error_page: bool,
     /// When the tab last stopped being the active one (`None` while it is active or never was).
@@ -95,6 +108,13 @@ pub struct BrowserTab {
     /// Title updates still written for `history_url`; caps writes from pages that keep
     /// changing their title (unread counters, tickers).
     pub title_updates_left: u8,
+    /// The view's page zoom in percent, as the engine last reported it (100 for a new view).
+    /// Opened by a page (popup or `target=_blank`): if all it does is download, it closes.
+    pub popup: bool,
+    pub zoom: u16,
+    /// The site `zoom` belongs to; `None` until the view shows a page. Zoom changes are saved for
+    /// this site, and a page from another site gets that site's zoom.
+    pub zoom_host: Option<String>,
 }
 
 impl BrowserTab {
@@ -117,12 +137,16 @@ impl BrowserTab {
             load_finished: None,
             load_overdue: false,
             showing_error: false,
+            url_before_load: None,
             expect_error_page: false,
             last_active: None,
             next_visit: None,
             visit: VisitSource::Link,
             history_url: None,
             title_updates_left: 0,
+            popup: false,
+            zoom: DEFAULT_PERCENT,
+            zoom_host: None,
         }
     }
 

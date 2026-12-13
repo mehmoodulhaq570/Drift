@@ -2,7 +2,7 @@
 
 use std::net::Ipv4Addr;
 
-use crate::tabs::manager::internal_page_url;
+use crate::{models::SearchProvider, tabs::manager::internal_page_url};
 
 /// A search provider with a `{query}` placeholder in its URL template.
 #[derive(Clone, Copy, Debug)]
@@ -16,6 +16,24 @@ impl SearchEngine {
         name: "Google",
         template: "https://www.google.com/search?q={query}",
     };
+
+    pub const BING: Self = Self {
+        name: "Bing",
+        template: "https://www.bing.com/search?q={query}",
+    };
+
+    pub const DUCKDUCKGO: Self = Self {
+        name: "DuckDuckGo",
+        template: "https://duckduckgo.com/?q={query}",
+    };
+
+    pub fn for_provider(provider: SearchProvider) -> Self {
+        match provider {
+            SearchProvider::Google => Self::GOOGLE,
+            SearchProvider::Bing => Self::BING,
+            SearchProvider::DuckDuckGo => Self::DUCKDUCKGO,
+        }
+    }
 
     /// The URL template, with `{query}` where the encoded query goes.
     /// For "Search Google".
@@ -216,7 +234,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            resolve("drift://settings", &g),
+            resolve("drift://flags", &g),
             Err(InputError::UnknownInternalPage)
         );
     }

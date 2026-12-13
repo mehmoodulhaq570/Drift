@@ -25,6 +25,8 @@ const PADDING: f32 = 6.0;
 /// Gap between the address pill and the popup.
 pub const GAP: f32 = 4.0;
 const ICON: f32 = 16.0;
+/// The star after a bookmark row's text.
+const STAR: f32 = 14.0;
 
 /// The popup's height for `rows` rows, in DIPs.
 pub fn height(rows: usize) -> f32 {
@@ -200,8 +202,16 @@ impl SuggestionPopup {
                         f.text(&letter, &fonts.letter, icon, p.text_secondary);
                     }
                 }
+                // Bookmarks end with a filled star, as in the address bar.
+                let mut right = r.x + r.width - 12.0;
+                if row.kind == Kind::Bookmark {
+                    let star =
+                        RectF::new(right - STAR, r.y + (ROW_HEIGHT - STAR) / 2.0, STAR, STAR);
+                    icons::draw(f, Icon::StarFilled, star, p.accent);
+                    right = star.x - 8.0;
+                }
                 let x = icon.x + ICON + 12.0;
-                let avail = (r.x + r.width - 12.0 - x).max(0.0);
+                let avail = (right - x).max(0.0);
                 let secondary_room = if row.secondary.is_empty() {
                     0.0
                 } else {
@@ -222,8 +232,7 @@ impl SuggestionPopup {
                         Kind::Tab(_) => p.accent,
                         _ => p.text_secondary,
                     };
-                    let text =
-                        RectF::new(sx, r.y, (r.x + r.width - 12.0 - sx).max(0.0), ROW_HEIGHT);
+                    let text = RectF::new(sx, r.y, (right - sx).max(0.0), ROW_HEIGHT);
                     f.text(&row.secondary, &fonts.secondary, text, color);
                 }
             }

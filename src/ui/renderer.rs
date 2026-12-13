@@ -15,6 +15,7 @@ use super::{
     url_display::{self, Security},
 };
 use crate::{
+    browser::downloads::Summary,
     models::{Color, RectF, TabId, url_host},
     platform::{
         canvas::{Align, Canvas, Frame, Image, PathOp, TextFormat, Weight},
@@ -53,6 +54,10 @@ pub struct ToolbarState<'a> {
     pub url: &'a str,
     /// The star: filled when bookmarked; `None` hides it (the page can't be bookmarked).
     pub bookmarked: Option<bool>,
+    /// The page zoom when it isn't 100 % (the zoom chip).
+    pub zoom: Option<u16>,
+    /// The downloads button's state, while it is shown.
+    pub downloads: Option<Summary>,
 }
 
 /// The loading bar on the page card's top edge.
@@ -98,6 +103,7 @@ struct Fonts {
     favicon: TextFormat,
     chip: TextFormat,
     address: TextFormat,
+    zoom: TextFormat,
 }
 
 pub struct ChromeRenderer {
@@ -119,6 +125,7 @@ impl ChromeRenderer {
             favicon: canvas.text_format(font::ICONS, 14.0, Weight::Regular, Align::Center)?,
             chip: text(font::CHIP, Weight::Semibold)?,
             address: text(font::ADDRESS, Weight::Regular)?,
+            zoom: canvas.text_format(font::TEXT, font::TAB, Weight::Regular, Align::Center)?,
         };
         Ok(Self {
             canvas,
@@ -438,7 +445,38 @@ impl Ctx<'_> {
                     .stroke_rounded(rect.inset(-1.0), radius::BUTTON + 1.0, 2.0, self.p.accent);
             }
         }
+        if let (Some(rect), Some(summary)) = (t.downloads, s.downloads) {
+            self.downloads_button(rect, summary);
+        }
         self.address_pill(layout);
+    }
+
+    /// The download glyph; a ring around it shows the progress of running downloads (a quarter
+    /// arc when their size isn't known), and a dot that one finished since the flyout was opened.
+    fn downloads_button(&self, rect: RectF, summary: Summary) {
+        let (f, p) = (self.f, self.p);
+        self.button_bg(rect, ChromeHit::Downloads, radius::BUTTON);
+        let color = if summary.active > 0 {
+            p.accent.faded(self.dim)
+        } else {
+            self.icon_color()
+        };
+        icons::draw(f, Icon::Download, rect.centered_square(size::GLYPH), color);
+        let center = (rect.x + rect.width / 2.0, rect.y + rect.height / 2.0);
+        let radius = rect.width / 2.0 - 4.0;
+        if summary.active > 0 {
+            f.arc(center, radius, 0.0, 359.9, 2.0, p.chip);
+            let sweep = summary
+                .fraction
+                .map_or(90.0, |x| (x * 360.0).clamp(4.0, 359.9));
+            f.arc(center, radius, 0.0, sweep, 2.0, p.accent.faded(self.dim));
+        }
+        if summary.unseen {
+            f.fill_circle((rect.right() - 9.0, rect.y + 9.0), 3.5, p.accent);
+        }
+        if self.state.key_focus == Some(ChromeHit::Downloads) {
+            f.stroke_rounded(rect.inset(-1.0), radius::BUTTON + 1.0, 2.0, p.accent);
+        }
     }
 
     fn bookmarks_bar(&self, bar: &BarLayout, view: BarView, icons: &HashMap<String, Image>) {
@@ -528,6 +566,22 @@ impl Ctx<'_> {
         }
     }
 
+    /// "125%" in the address pill; a button that resets the zoom.
+    fn zoom_chip(&self, rect: RectF, percent: u16) {
+        self.button_bg(rect, ChromeHit::Zoom, rect.height / 2.0);
+        let color = self.p.text_secondary.faded(self.dim);
+        self.f
+            .text(&format!("{percent}%"), &self.fonts.zoom, rect, color);
+        if self.state.key_focus == Some(ChromeHit::Zoom) {
+            self.f.stroke_rounded(
+                rect.inset(-1.0),
+                rect.height / 2.0 + 1.0,
+                2.0,
+                self.p.accent,
+            );
+        }
+    }
+
     fn address_pill(&self, layout: &ChromeLayout) {
         let (f, p, s) = (self.f, self.p, &self.state.toolbar);
         let t = &layout.toolbar;
@@ -540,6 +594,9 @@ impl Ctx<'_> {
         }
         if let Some(bookmarked) = s.bookmarked {
             self.star(t.star, bookmarked);
+        }
+        if let (Some(rect), Some(percent)) = (t.zoom, s.zoom) {
+            self.zoom_chip(rect, percent);
         }
         let secondary = p.text_secondary.faded(self.dim);
         if s.url.is_empty() {

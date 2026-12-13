@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="color-scheme" content="light dark">
+<title>Settings</title>
+<style>
+  /* Tokens: docs/design/tokens.md (light / dark), as on drift://history. */
+  :root {
+    --page: #FFFFFF; --text: #16171A; --text2: #5A5E66; --tile: #F1F2F4; --line: rgba(0,0,0,0.07);
+    --hover: rgba(0,0,0,0.045); --accent: #5B5BF0; --accent-soft: #ECECFE; --on-soft: #3D3DC4;
+    --danger: #C42B1C; --input: #FFFFFF; --ring: rgba(0,0,0,0.12); --knob: #FFFFFF; --off: rgba(0,0,0,0.28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #16171A; --text: #F3F4F6; --text2: #A6ABB3; --tile: #24262B; --line: rgba(255,255,255,0.07);
+      --hover: rgba(255,255,255,0.06); --accent: #8E8EFF; --accent-soft: rgba(142,142,255,0.16);
+      --on-soft: #B9B9FF; --danger: #FF6B5B; --input: #24262B; --ring: rgba(255,255,255,0.14);
+      --knob: #16171A; --off: rgba(255,255,255,0.32);
+    }
+  }
+  html, body { margin: 0; background: var(--page); color: var(--text); }
+  body {
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 13px;
+    line-height: 18px; padding: 32px 40px 40px; box-sizing: border-box; max-width: 760px; margin: 0 auto;
+  }
+  h1 {
+    margin: 0 0 24px; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  h2 { margin: 0 0 8px; padding: 0 4px; font-size: 14px; line-height: 20px; font-weight: 600; }
+  section { margin-bottom: 28px; }
+  .card { background: var(--tile); border-radius: 12px; padding: 4px 16px; }
+  .row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 8px 0; box-sizing: border-box; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .text { flex: 1; min-width: 0; }
+  .label { font-weight: 600; }
+  .hint { color: var(--text2); margin-top: 2px; }
+  .disabled { opacity: 0.5; }
+  label.choice { display: flex; align-items: flex-start; gap: 12px; cursor: pointer; flex: 1; }
+  input[type=radio] { margin: 2px 0 0; width: 16px; height: 16px; accent-color: var(--accent); flex: none; cursor: pointer; }
+  /* Switch: a checkbox drawn as a toggle. */
+  input.switch {
+    appearance: none; flex: none; width: 40px; height: 20px; margin: 0; border-radius: 10px; position: relative;
+    background: transparent; box-shadow: inset 0 0 0 1px var(--off); cursor: pointer; transition: background 83ms;
+  }
+  input.switch::after {
+    content: ''; position: absolute; top: 4px; left: 4px; width: 12px; height: 12px; border-radius: 6px;
+    background: var(--off); transition: transform 167ms cubic-bezier(0,0,0,1), background 83ms;
+  }
+  input.switch:checked { background: var(--accent); box-shadow: none; }
+  input.switch:checked::after { transform: translateX(20px); background: var(--knob); }
+  input.switch:disabled { cursor: default; }
+  select, input[type=text] {
+    font: inherit; height: 32px; border-radius: 8px; border: none; padding: 0 10px; background: var(--input);
+    color: var(--text); box-shadow: 0 0 0 1px var(--ring); outline: none;
+  }
+  select { padding-right: 6px; min-width: 160px; cursor: pointer; }
+  input[type=text] { flex: 1; min-width: 0; }
+  input[type=text]::placeholder { color: var(--text2); }
+  select:focus, input[type=text]:focus { box-shadow: 0 0 0 2px var(--accent); }
+  .segmented { display: inline-flex; padding: 2px; border-radius: 10px; background: var(--input); box-shadow: 0 0 0 1px var(--ring); }
+  .segmented button { height: 28px; border-radius: 8px; padding: 0 14px; }
+  .segmented button[aria-pressed=true] { background: var(--accent-soft); color: var(--on-soft); font-weight: 600; }
+  button {
+    font: inherit; border: none; border-radius: 14px; height: 28px; padding: 0 14px; cursor: pointer;
+    background: transparent; color: inherit;
+  }
+  button:hover { background: var(--hover); }
+  button.primary { background: var(--accent); color: #FFFFFF; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  ul.sites { list-style: none; margin: 0; padding: 0; }
+  ul.sites li { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 0 0 4px; border-radius: 6px; }
+  ul.sites li:hover { background: var(--hover); }
+  ul.sites li span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .icon { width: 28px; padding: 0; display: flex; align-items: center; justify-content: center; color: var(--text2); }
+  .icon svg { width: 12px; height: 12px; }
+  .add { display: flex; gap: 8px; margin-top: 8px; }
+  .folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .block { padding: 12px 0; }
+  .block + .row, .row + .block { border-top: 1px solid var(--line); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 10px 16px; border-radius: 10px;
+    background: var(--text); color: var(--page); box-shadow: 0 8px 24px rgba(0,0,0,0.2);
+  }
+  .toast[hidden] { display: none; }
+  #status { color: var(--text2); text-align: center; padding: 48px 0; margin: 0; }
+  #status[hidden], #content[hidden] { display: none; }
+  @media (max-width: 640px) { body { padding: 24px 16px; } }
+  @media (prefers-reduced-motion: reduce) { input.switch, input.switch::after { transition: none; } }
+</style>
+</head>
+<body>
+  <h1>Settings</h1>
+  <p id="status" aria-live="polite">Loading…</p>
+  <div id="content" hidden>
+    <section aria-labelledby="h-startup">
+      <h2 id="h-startup">On startup</h2>
+      <div class="card" role="radiogroup" aria-labelledby="h-startup">
+        <div class="row"><label class="choice"><input type="radio" name="startup" value="restore">
+          <span class="text"><span class="label">Continue where you left off</span>
+          <div class="hint">Open the tabs from last time.</div></span></label></div>
+        <div class="row"><label class="choice"><input type="radio" name="startup" value="new_tab">
+          <span class="text"><span class="label">Open a new tab</span>
+          <div class="hint">Start with a new-tab page only.</div></span></label></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-appearance">
+      <h2 id="h-appearance">Appearance</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="label" id="l-theme">Theme</div>
+            <div class="hint">For Drift's window and pages that support light and dark.</div></div>
+          <div class="segmented" role="group" aria-labelledby="l-theme" id="theme">
+            <button type="button" data-value="system">System</button>
+            <button type="button" data-value="light">Light</button>
+            <button type="button" data-value="dark">Dark</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="text"><label class="label" for="showBookmarkBar">Show bookmarks bar</label>
+            <div class="hint">Ctrl+Shift+B</div></div>
+          <input type="checkbox" class="switch" id="showBookmarkBar">
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-search">
+      <h2 id="h-search">Search</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><label class="label" for="searchEngine">Search engine</label>
+            <div class="hint">Used in the address bar and on the new-tab page.</div></div>
+          <select id="searchEngine">
+            <option value="google">Google</option>
+            <option value="bing">Bing</option>
+            <option value="duck_duck_go">DuckDuckGo</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-downloads">
+      <h2 id="h-downloads">Downloads</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="label">Save files to</div>
+            <div class="hint folder" id="downloadFolder"></div></div>
+          <button type="button" id="reset-folder" hidden>Use Downloads</button>
+          <button type="button" class="primary" id="choose-folder">Change…</button>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-memory">
+      <h2 id="h-memory">Memory</h2>
+      <div class="card" role="radiogroup" aria-labelledby="h-memory">
+        <div class="row"><label class="choice"><input type="radio" name="mode" value="performance">
+          <span class="text"><span class="label">Performance</span>
+          <div class="hint">Keep background tabs running longer. Tabs are closed to free memory only as a last resort.</div></span></label></div>
+        <div class="row"><label class="choice"><input type="radio" name="mode" value="balanced">
+          <span class="text"><span class="label">Balanced (recommended)</span>
+          <div class="hint">Put inactive tabs to sleep as memory gets tighter.</div></span></label></div>
+        <div class="row"><label class="choice"><input type="radio" name="mode" value="memory_saver">
+          <span class="text"><span class="label">Memory Saver</span>
+          <div class="hint">Put inactive tabs to sleep sooner.</div></span></label></div>
+      </div>
+      <div class="card" style="margin-top: 12px">
+        <div class="row">
+          <div class="text"><label class="label" for="automaticTabSuspension">Put inactive tabs to sleep</label>
+            <div class="hint">Sleeping tabs use less memory and reload their page when you open them again.</div></div>
+          <input type="checkbox" class="switch" id="automaticTabSuspension">
+        </div>
+        <div class="row" data-needs-sleep>
+          <div class="text"><label class="label" for="protectPinnedTabs">Keep pinned tabs awake</label></div>
+          <input type="checkbox" class="switch" id="protectPinnedTabs">
+        </div>
+        <div class="row" data-needs-sleep>
+          <div class="text"><label class="label" for="protectAudioTabs">Keep tabs playing sound awake</label></div>
+          <input type="checkbox" class="switch" id="protectAudioTabs">
+        </div>
+        <div class="block" data-needs-sleep>
+          <div class="label" id="l-sites">Always keep these sites awake</div>
+          <div class="hint">A site also covers its subdomains: youtube.com includes www.youtube.com.</div>
+          <ul class="sites" id="sites" aria-labelledby="l-sites"></ul>
+          <form class="add" id="add-site">
+            <input type="text" id="site" placeholder="Add a site, for example music.example.com" aria-label="Site to keep awake" autocomplete="off" spellcheck="false">
+            <button type="submit" class="primary" id="add">Add</button>
+          </form>
+        </div>
+      </div>
+      <p class="hint" style="padding: 8px 4px 0">See what each tab uses on <a href="https://drift.internal/performance.html">drift://performance</a>.</p>
+    </section>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+<script>
+  'use strict';
+  // Changes go to Drift with postMessage, naming only what changed; Drift answers every change
+  // (from any tab, or Ctrl+Shift+B) with the full settings, which this page then shows
+  // (src/ui/settings_page.rs, ADR 0013).
+  if (window.top !== window.self) throw new Error('drift://settings can only be opened as a page');
+  const webview = window.chrome && window.chrome.webview;
+  const $ = (id) => document.getElementById(id);
+  const ANSWER_TIMEOUT_MS = 4000;
+  let current = null;
+  let waiting = null;   // timer while a change is unanswered
+
+  function toast(text) {
+    const t = $('toast');
+    t.textContent = text;
+    t.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { t.hidden = true; }, 4000);
+  }
+
+  function send(message) {
+    if (!webview) return;
+    webview.postMessage(message);
+    clearTimeout(waiting);
+    waiting = setTimeout(() => {
+      toast("Drift didn't answer. Your change may not be saved.");
+      if (current) show(current);
+    }, ANSWER_TIMEOUT_MS);
+  }
+
+  function change(changes) { send({ type: 'change', changes }); }
+
+  function show(s) {
+    current = s;
+    $('status').hidden = true;
+    $('content').hidden = false;
+    for (const r of document.querySelectorAll('input[name=startup]')) r.checked = r.value === s.startup;
+    for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === s.mode;
+    for (const b of $('theme').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.value === s.theme));
+    $('searchEngine').value = s.searchEngine;
+    $('downloadFolder').textContent = s.downloadFolder || 'The Windows Downloads folder';
+    $('downloadFolder').title = s.downloadFolder;
+    $('reset-folder').hidden = !s.customDownloadFolder;
+    for (const id of ['showBookmarkBar', 'automaticTabSuspension', 'protectPinnedTabs', 'protectAudioTabs']) $(id).checked = s[id];
+    for (const el of document.querySelectorAll('[data-needs-sleep]')) {
+      el.classList.toggle('disabled', !s.automaticTabSuspension);
+      for (const input of el.querySelectorAll('input, button')) input.disabled = !s.automaticTabSuspension;
+    }
+    const list = $('sites');
+    list.replaceChildren();
+    for (const site of s.neverSleepSites) {
+      const li = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = site;
+      name.title = site;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'icon';
+      remove.setAttribute('aria-label', 'Remove ' + site);
+      remove.disabled = !s.automaticTabSuspension;
+      remove.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>';
+      remove.addEventListener('click', () => change({ neverSleepSites: current.neverSleepSites.filter((x) => x !== site) }));
+      li.append(name, remove);
+      list.append(li);
+    }
+  }
+
+  for (const r of document.querySelectorAll('input[name=startup]')) r.addEventListener('change', () => change({ startup: r.value }));
+  for (const r of document.querySelectorAll('input[name=mode]')) r.addEventListener('change', () => change({ mode: r.value }));
+  for (const b of $('theme').querySelectorAll('button')) b.addEventListener('click', () => change({ theme: b.dataset.value }));
+  $('searchEngine').addEventListener('change', (e) => change({ searchEngine: e.target.value }));
+  // The folder picker is Drift's own dialog: no answer comes if it is cancelled, so no timeout.
+  $('choose-folder').addEventListener('click', () => { if (webview) webview.postMessage({ type: 'chooseDownloadFolder' }); });
+  $('reset-folder').addEventListener('click', () => send({ type: 'resetDownloadFolder' }));
+  for (const id of ['showBookmarkBar', 'automaticTabSuspension', 'protectPinnedTabs', 'protectAudioTabs']) {
+    $(id).addEventListener('change', (e) => change({ [id]: e.target.checked }));
+  }
+  $('add-site').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const site = $('site').value.trim();
+    if (!site || !current) return;
+    if (current.neverSleepSites.some((x) => x.toLowerCase() === site.toLowerCase())) {
+      toast(site + ' is already on the list.');
+      return;
+    }
+    $('site').value = '';
+    change({ neverSleepSites: current.neverSleepSites.concat(site) });
+  });
+
+  if (webview) {
+    webview.addEventListener('message', (e) => {
+      const m = e.data;
+      if (!m || typeof m !== 'object') return;
+      clearTimeout(waiting);
+      if (m.type === 'settings') show(m.settings);
+      else if (m.type === 'rejected') {
+        toast("That change couldn't be saved.");
+        if (current) show(current);
+      }
+    });
+    send({ type: 'get' });
+  } else {
+    $('status').textContent = 'Settings can only be changed in Drift.';
+  }
+</script>
+</body>
+</html>

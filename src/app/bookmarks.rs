@@ -1,19 +1,23 @@
-//! The bookmarks bar in the window: measuring its chips, what clicks on it do, and its menus.
+//! The bookmarks bar in the window: measuring its chips, what clicks on it do, and its menus;
+//! and what is posted to `drift://bookmarks` (ADR 0011).
+
+use tracing::debug;
 
 use super::{App, Menu, WindowAction};
 use crate::{
-    browser::commands::Command,
-    models::RectF,
+    browser::{commands::Command, dispatcher::BookmarksPost, settings_page::Changes},
+    models::{RectF, TabId},
     platform::{self, window::MenuItem},
-    services::{
-        bookmarks::{Bookmark, Snapshot},
-        worker::Job,
-    },
-    ui::{bookmark_bar::chip_width, chrome::BarInput, chrome::ChromeHit, layout},
+    services::bookmarks::{Bookmark, Snapshot},
+    tabs::manager::BOOKMARKS_URL,
+    ui::{bookmark_bar::chip_width, bookmarks_page, chrome::BarInput, chrome::ChromeHit, layout},
 };
 
 /// Longer titles are cut in menus.
 const MENU_LABEL_CHARS: usize = 80;
+/// Bar chips measured (DirectWrite, on the UI thread). The narrowest chip is 32 DIPs, so more never
+/// fit on a screen; the rest go behind » like any that don't fit.
+const MAX_BAR_CHIPS: usize = 300;
 const HIDE_BAR: &str = "Hide bookmarks bar\tCtrl+Shift+B";
 
 impl App {
@@ -24,12 +28,41 @@ impl App {
             .bar
             .children
             .iter()
+            .take(MAX_BAR_CHIPS)
             .map(|b| chip_width(self.chrome.measure_bar_title(&b.title)))
             .collect();
         self.other_chip = (!snapshot.other.children.is_empty())
             .then(|| chip_width(self.chrome.measure_bar_title(&snapshot.other.title)));
         self.browser.set_bookmarks(snapshot);
         self.invalidate_chrome();
+        // Open bookmarks pages show every change, wherever it came from (star, bar, page).
+        let pages: Vec<TabId> = self
+            .browser
+            .tabs()
+            .iter()
+            .filter(|t| t.url == BOOKMARKS_URL && t.lifecycle.has_view())
+            .map(|t| t.id)
+            .collect();
+        for tab in pages {
+            self.post_to_bookmarks_page(tab, BookmarksPost::Tree);
+        }
+    }
+
+    pub(super) fn post_to_bookmarks_page(&mut self, tab: TabId, post: BookmarksPost) {
+        let json = match post {
+            BookmarksPost::Tree => bookmarks_page::tree_json(self.browser.bookmarks()),
+            BookmarksPost::Rejected => bookmarks_page::rejected_json(),
+        };
+        self.post_bookmarks_json(tab, &json);
+    }
+
+    /// Posts to the bookmarks page in `tab`; the engine checks it still shows that page.
+    pub(super) fn post_bookmarks_json(&mut self, tab: TabId, json: &str) {
+        match self.browser.post_json(tab, BOOKMARKS_URL, json) {
+            Ok(true) => {}
+            Ok(false) => debug!(?tab, "bookmarks page message dropped: page left"),
+            Err(e) => debug!(?tab, error = %e, "bookmarks page message dropped"),
+        }
     }
 
     /// The bar's chips for the layout, while the bar is shown.
@@ -42,13 +75,10 @@ impl App {
 
     /// Ctrl+Shift+B: shows or hides the bar, saves the choice, and moves the page.
     pub(super) fn toggle_bookmark_bar(&mut self) {
-        self.settings.show_bookmark_bar = !self.settings.show_bookmark_bar;
-        self.services.send(Job::SaveSettings {
-            path: self.paths.settings.clone(),
-            settings: Box::new(self.settings.clone()),
+        self.change_settings(Changes {
+            show_bookmark_bar: Some(!self.settings.show_bookmark_bar),
+            ..Changes::default()
         });
-        self.layout();
-        platform::window::invalidate(self.hwnd, None);
     }
 
     /// A click on the bar: a page opens (in a new tab with Ctrl), a folder or » shows its menu.
@@ -147,7 +177,9 @@ impl App {
                 .item("Delete", Command::DeleteBookmark(id), true)
                 .separator();
         }
-        let menu = menu.item(HIDE_BAR, Command::ToggleBookmarkBar, true);
+        let menu = menu
+            .item("Bookmark manager", Command::OpenBookmarks, true)
+            .item(HIDE_BAR, Command::ToggleBookmarkBar, true);
         self.queue(WindowAction::Menu {
             menu,
             anchor: (x, y),

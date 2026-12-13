@@ -61,6 +61,7 @@ impl App {
         generation: u64,
         text: &str,
         ranked: &[Candidate],
+        bookmarks: &[Candidate],
         icons: &[(String, Vec<u8>)],
     ) {
         if generation != self.omnibox.generation || !self.editing {
@@ -78,7 +79,7 @@ impl App {
                 url: &t.url,
             })
             .collect();
-        let suggestions = suggest::build(text, ranked, &tabs, self.browser.search());
+        let suggestions = suggest::build(text, ranked, bookmarks, &tabs, self.browser.search());
         if let Some(sent) = self.omnibox.sent.take() {
             debug!(
                 ms = sent.elapsed().as_secs_f64() * 1000.0,
@@ -176,7 +177,7 @@ impl App {
             Kind::Search => Command::Navigate(self.omnibox.typed.clone()),
             // The first row may be the inline completion: go where the field says.
             Kind::Url if row == 0 => Command::Navigate(self.address_bar.text()),
-            Kind::Url | Kind::History => Command::Navigate(r.target),
+            Kind::Url | Kind::History | Kind::Bookmark => Command::Navigate(r.target),
         };
         self.execute(command);
     }

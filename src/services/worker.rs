@@ -26,7 +26,9 @@ use crate::{
     models::{TabId, url_host},
     services::{
         bookmarks::{self, BookmarkWrite, Snapshot},
+        downloads::{self, DownloadRow, DownloadWrite},
         history::{self, Candidate, HistoryPage, HistoryQuery, HistoryWrite},
+        zoom,
     },
     storage::{
         db,
@@ -65,10 +67,36 @@ pub enum Job {
     },
     /// Answered with the new [`Reply::Bookmarks`] snapshot.
     Bookmarks(BookmarkWrite),
+    /// Remembers the page zoom for a site (100 % forgets it).
+    SetZoom {
+        host: String,
+        percent: u16,
+    },
+    /// The stored icons of these sites, for the bookmarks page in `to.tab`.
+    SiteIcons {
+        to: ReplyTo,
+        hosts: Vec<String>,
+    },
     /// Writes `settings.toml` (a setting changed in the UI). Runs even without a database.
     SaveSettings {
         path: PathBuf,
         settings: Box<Settings>,
+    },
+    /// Rewrites an internal page (the new-tab page after the search engine changed). Runs even
+    /// without a database.
+    WritePage {
+        path: PathBuf,
+        html: String,
+    },
+    Downloads(DownloadWrite),
+    /// The downloads list, for the downloads page in `to.tab`.
+    DownloadsQuery {
+        to: ReplyTo,
+    },
+    /// The saved file of a download in the list, to open it or show it in its folder.
+    DownloadFile {
+        id: i64,
+        show: bool,
     },
 }
 
@@ -83,7 +111,13 @@ impl Job {
             Self::HistoryDelete { .. } => "delete history",
             Self::Suggest { .. } => "suggest",
             Self::Bookmarks(write) => write.name(),
+            Self::SiteIcons { .. } => "site icons",
+            Self::SetZoom { .. } => "save zoom",
             Self::SaveSettings { .. } => "save settings",
+            Self::WritePage { .. } => "write page",
+            Self::Downloads(write) => write.name(),
+            Self::DownloadsQuery { .. } => "downloads query",
+            Self::DownloadFile { .. } => "download file",
         }
     }
 }
@@ -100,16 +134,32 @@ pub enum HistoryReply {
 pub enum Reply {
     /// For the history page in `to.tab`.
     History { to: ReplyTo, reply: HistoryReply },
-    /// For the address bar: the best history matches for `text`, and their sites' icons.
+    /// For the address bar: the best history and bookmark matches for `text`, each ranked, and
+    /// their sites' icons.
     Suggestions {
         generation: u64,
         text: String,
         ranked: Vec<Candidate>,
+        bookmarks: Vec<Candidate>,
         icons: Vec<(String, Vec<u8>)>,
     },
     /// All bookmarks: sent once the database is open, and after every change to them (or to the
     /// icon of a site on the bar).
     Bookmarks(Box<Snapshot>),
+    /// Every site's zoom other than 100 %: sent once the database is open.
+    ZoomLevels(Vec<(String, u16)>),
+    /// For the bookmarks page in `to.tab`: the icons found (PNG, by host); empty if it failed.
+    SiteIcons {
+        to: ReplyTo,
+        icons: Vec<(String, Vec<u8>)>,
+    },
+    /// For the downloads page in `to.tab`; `None` if the list couldn't be read.
+    Downloads {
+        to: ReplyTo,
+        rows: Option<Vec<DownloadRow>>,
+    },
+    /// The file of a download in the list, to open (or show, if `show`).
+    DownloadFile { path: String, show: bool },
 }
 
 type Replies = Arc<Mutex<Vec<Reply>>>;
@@ -135,8 +185,17 @@ impl ServiceWorker {
             .name("drift-services".into())
             .spawn(move || {
                 let mut conn = open(db_path);
+                if let Some(conn) = conn.as_ref()
+                    && let Err(e) = downloads::tidy(conn, unix_ms())
+                {
+                    warn!(error = %e, "couldn't tidy the downloads list");
+                }
                 if let Some(snapshot) = conn.as_ref().and_then(bookmark_snapshot) {
                     lock(&out).push(snapshot);
+                    notify();
+                }
+                if let Some(levels) = conn.as_ref().and_then(zoom_levels) {
+                    lock(&out).push(levels);
                     notify();
                 }
                 let mut next_expiry = Instant::now();
@@ -154,6 +213,11 @@ impl ServiceWorker {
                         Ok(Job::SaveSettings { path, settings }) => {
                             if let Err(e) = settings::save(&path, &settings) {
                                 warn!(error = %e, "couldn't save settings");
+                            }
+                        }
+                        Ok(Job::WritePage { path, html }) => {
+                            if let Err(e) = std::fs::write(&path, html) {
+                                warn!(error = %e, "couldn't write an internal page");
                             }
                         }
                         Ok(job) => {
@@ -246,6 +310,16 @@ fn bookmark_snapshot(conn: &Connection) -> Option<Reply> {
     }
 }
 
+fn zoom_levels(conn: &Connection) -> Option<Reply> {
+    match zoom::load(conn) {
+        Ok(levels) => Some(Reply::ZoomLevels(levels)),
+        Err(e) => {
+            warn!(error = %e, "couldn't read zoom levels");
+            None
+        }
+    }
+}
+
 fn expire(conn: &mut Connection) {
     let started = Instant::now();
     match history::expire(conn, unix_ms()) {
@@ -296,7 +370,17 @@ fn run(conn: Option<&mut Connection>, job: &Job) -> Option<Reply> {
 /// history rows.
 fn failed(job: &Job) -> Option<Reply> {
     match job {
-        Job::History(_) | Job::Bookmarks(_) | Job::SaveSettings { .. } => None,
+        Job::History(_)
+        | Job::Bookmarks(_)
+        | Job::SaveSettings { .. }
+        | Job::WritePage { .. }
+        | Job::SetZoom { .. }
+        | Job::Downloads(_)
+        | Job::DownloadFile { .. } => None,
+        Job::DownloadsQuery { to } => Some(Reply::Downloads {
+            to: *to,
+            rows: None,
+        }),
         Job::HistoryQuery { to, .. } | Job::HistoryDelete { to, .. } => Some(Reply::History {
             to: *to,
             reply: HistoryReply::Failed,
@@ -305,6 +389,11 @@ fn failed(job: &Job) -> Option<Reply> {
             generation: *generation,
             text: text.clone(),
             ranked: Vec::new(),
+            bookmarks: Vec::new(),
+            icons: Vec::new(),
+        }),
+        Job::SiteIcons { to, .. } => Some(Reply::SiteIcons {
+            to: *to,
             icons: Vec::new(),
         }),
     }
@@ -332,11 +421,30 @@ fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
             None
         }
         // Run by the thread loop itself, database or not.
-        Job::SaveSettings { .. } => None,
+        Job::SaveSettings { .. } | Job::WritePage { .. } => None,
         Job::Bookmarks(write) => {
             bookmarks::apply(conn, write, now)?;
             Some(Reply::Bookmarks(Box::new(bookmarks::snapshot(conn)?)))
         }
+        Job::SetZoom { host, percent } => {
+            zoom::set(conn, host, *percent)?;
+            None
+        }
+        Job::Downloads(write) => {
+            downloads::apply(conn, write, now)?;
+            None
+        }
+        Job::DownloadsQuery { to } => Some(Reply::Downloads {
+            to: *to,
+            rows: Some(downloads::list(conn)?),
+        }),
+        Job::DownloadFile { id, show } => {
+            downloads::path(conn, *id)?.map(|path| Reply::DownloadFile { path, show: *show })
+        }
+        Job::SiteIcons { to, hosts } => Some(Reply::SiteIcons {
+            to: *to,
+            icons: history::icons_for(conn, hosts.iter().cloned())?,
+        }),
         Job::HistoryQuery { to, query } => {
             history(to, HistoryReply::Page(history::query(conn, query)?))
         }
@@ -347,11 +455,14 @@ fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
         Job::Suggest { generation, text } => {
             let candidates = history::suggest_candidates(conn, text)?;
             let ranked = history::rank(candidates, text, now);
-            let icons = history::icons_for(conn, ranked.iter().map(|c| url_host(&c.url)))?;
+            let marked = history::rank(bookmarks::suggest_candidates(conn, text)?, text, now);
+            let hosts = ranked.iter().chain(&marked).map(|c| url_host(&c.url));
+            let icons = history::icons_for(conn, hosts)?;
             Some(Reply::Suggestions {
                 generation: *generation,
                 text: text.clone(),
                 ranked,
+                bookmarks: marked,
                 icons,
             })
         }
@@ -429,12 +540,13 @@ mod tests {
         }
         // Replies are queued just before `notify` runs; stopping the worker settles both.
         drop(worker);
-        // The bookmarks snapshot sent when the database opened, then the query's answer.
-        assert_eq!(notified.load(Ordering::SeqCst), 2);
-        assert!(matches!(replies.first(), Some(Reply::Bookmarks(_))));
-        let [_, reply] = replies.as_slice() else {
-            panic!("one reply expected: {replies:?}");
+        // The bookmarks snapshot and zoom levels sent when the database opened, then the
+        // query's answer.
+        assert_eq!(notified.load(Ordering::SeqCst), 3);
+        let [Reply::Bookmarks(_), Reply::ZoomLevels(levels), reply] = replies.as_slice() else {
+            panic!("startup replies and one answer expected: {replies:?}");
         };
+        assert!(levels.is_empty());
         let Reply::History {
             to,
             reply: HistoryReply::Page(page),
@@ -499,6 +611,63 @@ mod tests {
         assert_eq!(text, "git");
         assert_eq!(ranked[0].url, "https://github.com/");
         assert!(replies.len() <= 3);
+    }
+
+    /// Waits for the first reply that `pick` accepts.
+    fn wait_for<T>(worker: &ServiceWorker, mut pick: impl FnMut(Reply) -> Option<T>) -> T {
+        let started = Instant::now();
+        loop {
+            if let Some(found) = worker.take_replies().into_iter().find_map(&mut pick) {
+                return found;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no reply");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn suggestions_carry_ranked_bookmarks_and_their_icons() {
+        let dir = TempDir::new("suggest-bookmarks");
+        let worker = ServiceWorker::start(dir.0.join("drift.db"), || {});
+        worker.send(Job::Bookmarks(BookmarkWrite::Add {
+            parent: bookmarks::OTHER,
+            title: "Rust book".into(),
+            url: "https://doc.rust-lang.org/book/".into(),
+        }));
+        worker.send(Job::History(HistoryWrite::Icon {
+            host: "doc.rust-lang.org".into(),
+            png: vec![7],
+        }));
+        worker.suggest(1, "rust".into());
+        let (ranked, marked, icons) = wait_for(&worker, |r| match r {
+            Reply::Suggestions {
+                ranked,
+                bookmarks,
+                icons,
+                ..
+            } => Some((ranked, bookmarks, icons)),
+            _ => None,
+        });
+        assert!(ranked.is_empty(), "never visited");
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0].title, "Rust book");
+        assert_eq!(icons, vec![("doc.rust-lang.org".to_owned(), vec![7])]);
+
+        // The bookmarks page asks for icons by host; unknown hosts are left out.
+        let to = ReplyTo {
+            tab: TabId(3),
+            request: 8,
+        };
+        worker.send(Job::SiteIcons {
+            to,
+            hosts: vec!["doc.rust-lang.org".into(), "none.test".into()],
+        });
+        let (got_to, icons) = wait_for(&worker, |r| match r {
+            Reply::SiteIcons { to, icons } => Some((to, icons)),
+            _ => None,
+        });
+        assert_eq!(got_to, to);
+        assert_eq!(icons, vec![("doc.rust-lang.org".to_owned(), vec![7])]);
     }
 
     #[test]

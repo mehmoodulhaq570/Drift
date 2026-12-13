@@ -41,3 +41,14 @@ cover the top of the page, but the web views are child windows: the Direct2D chr
 - Screen readers don't announce the rows yet (UI Automation for the chrome is 1.0 work).
 - Matching is `LIKE` (ASCII case-insensitive) plus a Unicode-aware check in Rust; a full-text index can
   replace it if history grows well past 10 000 pages.
+
+## Addendum — bookmarks (2026-12-13)
+
+- The worker also matches bookmarks (`bookmarks::suggest_candidates`: every word in the address or the
+  bookmark's own title), joins their history counts and ranks them with the same `history::rank`. The
+  reply carries them separately, with their icons.
+- Rows: the first row, matching open tabs, then up to 3 bookmarks (marked with a filled star), then history.
+  A page shows once; an open bookmark is offered as "Switch to tab".
+- A bookmarked site completes inline even if never visited, after history sites used on purpose.
+- Measured (release, 5 000 bookmarks, in memory): bookmark query and ranking median 2–6 ms, p95 ≤ 9.4 ms
+  per keystroke, on the worker.

@@ -1,22 +1,25 @@
 //! WebView2 implementation of [`Engine`]: one shared environment, one controller per live tab.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
+    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    Microsoft::Web::WebView2::Win32::*, MoveFocusRequestedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
+    FindStartCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, ZoomFactorChangedEventHandler,
 };
 use windows::{
     Win32::Foundation::{E_POINTER, HWND, RECT},
@@ -26,8 +29,9 @@ use windows::{
 use super::{Engine, EngineError, EngineEvent, EventSink, NewWindowRequest};
 use crate::{
     models::{
-        EngineProcess, KeyChord, KeyDisposition, LoadOutcome, NavError, ProcessKind, Rect, TabId,
-        url_host,
+        DownloadError, DownloadId, DownloadState, EngineProcess, KeyChord, KeyDisposition,
+        LoadOutcome, NavError, ProcessKind, Rect, TabId, Theme, url_host,
+        zoom::{factor_from_percent, percent_from_factor},
     },
     platform,
 };
@@ -65,6 +69,14 @@ struct Shared {
     views: HashMap<TabId, View>,
     new_windows: HashMap<u64, PendingWindow>,
     next_request: u64,
+    /// Applied to every new view; all views share one profile.
+    profile: ProfileSettings,
+    /// Downloads that can still be paused, resumed or cancelled, and the tab that started each.
+    downloads: HashMap<DownloadId, (TabId, ICoreWebView2DownloadOperation)>,
+    next_download: u64,
+    /// Views of closed tabs that still have downloads: a download keeps going without its view,
+    /// but its events stop, so the view is kept (hidden) until they end (ADR 0014).
+    parked: HashMap<TabId, View>,
 }
 
 /// Maps `https://{host}/` to a local folder in every view (Drift's internal pages).
@@ -163,6 +175,37 @@ impl WebView2Engine {
             .cloned()
             .ok_or(EngineError::NoView(tab))
     }
+
+    /// Changes a profile setting for views created from now on and applies it to the profile
+    /// (all views share one, so setting it through any live view covers them all).
+    fn update_profile(
+        &mut self,
+        change: impl FnOnce(&mut ProfileSettings),
+    ) -> std::result::Result<(), EngineError> {
+        let (profile, any) = {
+            let mut shared = self.ctx.shared.borrow_mut();
+            change(&mut shared.profile);
+            let any = shared.views.values().next().map(|v| v.webview.clone());
+            (shared.profile.clone(), any)
+        };
+        if let Some(webview) = any {
+            apply_profile(&webview, &profile)?;
+        }
+        Ok(())
+    }
+
+    fn download(
+        &self,
+        id: DownloadId,
+    ) -> std::result::Result<ICoreWebView2DownloadOperation, EngineError> {
+        self.ctx
+            .shared
+            .borrow()
+            .downloads
+            .get(&id)
+            .map(|(_, op)| op.clone())
+            .ok_or(EngineError::UnknownDownload(id))
+    }
 }
 
 impl Engine for WebView2Engine {
@@ -190,12 +233,21 @@ impl Engine for WebView2Engine {
 
     fn destroy_view(&mut self, tab: TabId) {
         // Release the borrow before calling into WebView2 (ADR 0003).
-        let view = self.ctx.shared.borrow_mut().views.remove(&tab);
-        if let Some(view) = view {
-            // SAFETY: UI-thread call; the controller is dropped right after.
-            if let Err(e) = unsafe { view.controller.Close() } {
-                tracing::debug!(error = %e, ?tab, "closing controller failed (already gone?)");
+        let view = {
+            let mut shared = self.ctx.shared.borrow_mut();
+            let view = shared.views.remove(&tab);
+            match view {
+                Some(view) if shared.downloads.values().any(|(t, _)| *t == tab) => {
+                    shared.parked.insert(tab, view.clone());
+                    tracing::debug!(?tab, "view kept for its downloads");
+                    // Already hidden: the app hides a tab's view before closing it.
+                    None
+                }
+                view => view,
             }
+        };
+        if let Some(view) = view {
+            close_controller(tab, &view);
         }
     }
 
@@ -330,6 +382,70 @@ impl Engine for WebView2Engine {
         Ok(())
     }
 
+    fn set_zoom(&mut self, tab: TabId, percent: u16) -> std::result::Result<(), EngineError> {
+        let controller = self.view(tab)?.controller;
+        // SAFETY: UI-thread call on a live controller. The dispatcher records the zoom itself:
+        // ZoomFactorChanged isn't reliably raised for zoom set here (ADR 0012).
+        unsafe { controller.SetZoomFactor(factor_from_percent(percent))? };
+        Ok(())
+    }
+
+    fn find(&mut self, tab: TabId) -> std::result::Result<(), EngineError> {
+        let webview: ICoreWebView2_28 = self.view(tab)?.webview.cast()?;
+        let env: ICoreWebView2Environment15 = self.env()?.cast()?;
+        // SAFETY: UI-thread calls on a live webview. The engine's own find bar is shown (not
+        // suppressed); it takes the text and handles Enter, F3 and Esc itself.
+        unsafe {
+            let options = env.CreateFindOptions()?;
+            options.SetSuppressDefaultFindDialog(false)?;
+            options.SetShouldHighlightAllMatches(true)?;
+            let handler = FindStartCompletedHandler::create(Box::new(move |result| {
+                if let Err(e) = result {
+                    tracing::debug!(error = %e, ?tab, "find didn't start");
+                }
+                Ok(())
+            }));
+            webview.Find()?.Start(&options, &handler)?;
+        }
+        Ok(())
+    }
+
+    fn print(&mut self, tab: TabId) -> std::result::Result<(), EngineError> {
+        let webview: ICoreWebView2_16 = self.view(tab)?.webview.cast()?;
+        // SAFETY: UI-thread call on a live webview; the preview is the engine's own window.
+        unsafe { webview.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER)? };
+        Ok(())
+    }
+
+    fn pause_download(&mut self, id: DownloadId) -> std::result::Result<(), EngineError> {
+        let op = self.download(id)?;
+        // SAFETY: UI-thread call on a live download operation; StateChanged reports the pause.
+        unsafe { op.Pause()? };
+        Ok(())
+    }
+
+    fn resume_download(&mut self, id: DownloadId) -> std::result::Result<(), EngineError> {
+        let op = self.download(id)?;
+        // SAFETY: as above.
+        unsafe { op.Resume()? };
+        Ok(())
+    }
+
+    fn cancel_download(&mut self, id: DownloadId) -> std::result::Result<(), EngineError> {
+        let op = self.download(id)?;
+        // SAFETY: as above.
+        unsafe { op.Cancel()? };
+        Ok(())
+    }
+
+    fn set_color_scheme(&mut self, theme: Theme) -> std::result::Result<(), EngineError> {
+        self.update_profile(|p| p.color_scheme = theme)
+    }
+
+    fn set_download_folder(&mut self, folder: &Path) -> std::result::Result<(), EngineError> {
+        self.update_profile(|p| p.download_folder = Some(folder.to_owned()))
+    }
+
     fn post_json(
         &mut self,
         tab: TabId,
@@ -360,8 +476,10 @@ impl Engine for WebView2Engine {
         let (views, windows): (Vec<View>, Vec<PendingWindow>) = {
             let mut shared = self.ctx.shared.borrow_mut();
             shared.env = None;
+            shared.downloads.clear();
+            let parked: Vec<View> = shared.parked.drain().map(|(_, v)| v).collect();
             (
-                shared.views.drain().map(|(_, v)| v).collect(),
+                shared.views.drain().map(|(_, v)| v).chain(parked).collect(),
                 shared.new_windows.drain().map(|(_, w)| w).collect(),
             )
         };
@@ -503,6 +621,179 @@ fn to_rect(r: Rect) -> RECT {
     }
 }
 
+fn close_controller(tab: TabId, view: &View) {
+    // SAFETY: UI-thread call; the caller drops the view right after.
+    if let Err(e) = unsafe { view.controller.Close() } {
+        tracing::debug!(error = %e, ?tab, "closing controller failed (already gone?)");
+    }
+}
+
+/// Progress is reported at most this often per download.
+const DOWNLOAD_PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// Takes over a download the page started: the engine's own download UI stays hidden, and the
+/// app is told about its progress and state (ADR 0014).
+fn on_download_starting(
+    tab: TabId,
+    args: &ICoreWebView2DownloadStartingEventArgs,
+    ctx: &Context,
+) -> Result<()> {
+    // SAFETY: UI-thread calls on the event's arguments and their download operation, inside the
+    // event handler. No state borrow is held across them (ADR 0003).
+    unsafe {
+        args.SetHandled(true)?;
+        let op = args.DownloadOperation()?;
+        let url = take_string(|p| op.Uri(p))?;
+        let path = take_string(|p| op.ResultFilePath(p))?;
+        let mime = take_string(|p| op.MimeType(p))?;
+        let mut total = 0i64;
+        op.TotalBytesToReceive(&mut total)?;
+        let id = {
+            let mut shared = ctx.shared.borrow_mut();
+            shared.next_download += 1;
+            let id = DownloadId(shared.next_download);
+            shared.downloads.insert(id, (tab, op.clone()));
+            id
+        };
+        let mut token = 0i64;
+        let (s, last) = (ctx.sink.clone(), Rc::new(Cell::new(None::<Instant>)));
+        op.add_BytesReceivedChanged(
+            &BytesReceivedChangedEventHandler::create(Box::new(move |sender, _| {
+                let Some(op) = sender else { return Ok(()) };
+                let now = Instant::now();
+                if last
+                    .get()
+                    .is_some_and(|t| now.duration_since(t) < DOWNLOAD_PROGRESS_EVERY)
+                {
+                    return Ok(());
+                }
+                last.set(Some(now));
+                let (mut received, mut total) = (0i64, 0i64);
+                op.BytesReceived(&mut received)?;
+                op.TotalBytesToReceive(&mut total)?;
+                s.push(EngineEvent::DownloadProgress {
+                    id,
+                    received: u64::try_from(received).unwrap_or(0),
+                    total: u64::try_from(total).ok().filter(|&t| t > 0),
+                });
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let (s, shared) = (ctx.sink.clone(), ctx.shared.clone());
+        op.add_StateChanged(
+            &StateChangedEventHandler::create(Box::new(move |sender, _| {
+                let Some(op) = sender else { return Ok(()) };
+                let (mut state, mut reason) = (
+                    COREWEBVIEW2_DOWNLOAD_STATE::default(),
+                    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default(),
+                );
+                let (mut received, mut can_resume) = (0i64, BOOL::default());
+                op.State(&mut state)?;
+                op.InterruptReason(&mut reason)?;
+                op.BytesReceived(&mut received)?;
+                op.CanResume(&mut can_resume)?;
+                let (state, error) = download_state(state, reason);
+                // A closed tab's download that failed can't be resumed: its view goes now.
+                let ended = match state {
+                    DownloadState::Completed | DownloadState::Cancelled => true,
+                    DownloadState::Failed => shared.borrow().parked.contains_key(&tab),
+                    DownloadState::InProgress | DownloadState::Paused => false,
+                };
+                let unparked = if ended {
+                    let mut shared = shared.borrow_mut();
+                    shared.downloads.remove(&id);
+                    let more = shared.downloads.values().any(|(t, _)| *t == tab);
+                    if more {
+                        None
+                    } else {
+                        shared.parked.remove(&tab)
+                    }
+                } else {
+                    None
+                };
+                s.push(EngineEvent::DownloadChanged {
+                    id,
+                    state,
+                    error,
+                    can_resume: can_resume.as_bool() && !ended,
+                    received: u64::try_from(received).unwrap_or(0),
+                });
+                if let Some(view) = unparked {
+                    close_controller(tab, &view);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        ctx.sink.push(EngineEvent::DownloadStarted {
+            tab,
+            id,
+            url,
+            path,
+            mime,
+            total: u64::try_from(total).ok().filter(|&t| t > 0),
+        });
+    }
+    Ok(())
+}
+
+fn download_state(
+    state: COREWEBVIEW2_DOWNLOAD_STATE,
+    reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
+) -> (DownloadState, Option<DownloadError>) {
+    match state {
+        COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS => (DownloadState::InProgress, None),
+        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => (DownloadState::Completed, None),
+        _ => match reason {
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => (DownloadState::Paused, None),
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => {
+                (DownloadState::Cancelled, None)
+            }
+            reason => (DownloadState::Failed, Some(download_error(reason))),
+        },
+    }
+}
+
+fn download_error(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> DownloadError {
+    match reason {
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_INVALID_REQUEST => DownloadError::Network,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FAILED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_NO_RANGE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_BAD_CONTENT
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNAUTHORIZED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_UNEXPECTED_RESPONSE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CONTENT_LENGTH_MISMATCH
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CROSS_ORIGIN_REDIRECT => {
+            DownloadError::Server
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => DownloadError::NoSpace,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED => {
+            DownloadError::Blocked
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_FAILED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NAME_TOO_LONG
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_LARGE
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TOO_SHORT
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_HASH_MISMATCH
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR => DownloadError::File,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN
+        | COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_DOWNLOAD_PROCESS_CRASHED => {
+            DownloadError::Shutdown
+        }
+        _ => DownloadError::Other,
+    }
+}
+
 /// Reads a COM-allocated string out-parameter.
 ///
 /// # Safety
@@ -511,6 +802,33 @@ unsafe fn take_string(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<Stri
     let mut raw = PWSTR::null();
     get(&mut raw)?;
     Ok(CoTaskMemPWSTR::from(raw).to_string())
+}
+
+/// Settings of the one profile all views share.
+#[derive(Clone, Debug, Default)]
+struct ProfileSettings {
+    color_scheme: Theme,
+    /// `None` until the app sets it: the engine's default (the Windows Downloads folder).
+    download_folder: Option<PathBuf>,
+}
+
+/// Applies Drift's profile settings. Needs `ICoreWebView2_13`.
+fn apply_profile(webview: &ICoreWebView2, settings: &ProfileSettings) -> Result<()> {
+    let scheme = match settings.color_scheme {
+        Theme::System => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
+        Theme::Light => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+        Theme::Dark => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    };
+    let webview: ICoreWebView2_13 = webview.cast()?;
+    // SAFETY: UI-thread calls on a live webview and its profile.
+    unsafe {
+        let profile = webview.Profile()?;
+        profile.SetPreferredColorScheme(scheme)?;
+        if let Some(folder) = &settings.download_folder {
+            profile.SetDefaultDownloadFolderPath(&HSTRING::from(folder.as_path()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Configures a freshly created controller and wires its events into the sink.
@@ -539,6 +857,10 @@ fn attach(
                 )?;
             }
         }
+        let profile = ctx.shared.borrow().profile.clone();
+        if let Err(e) = apply_profile(&webview, &profile) {
+            tracing::warn!(?tab, error = %e, "couldn't apply the profile settings");
+        }
         let mut token = 0i64;
 
         let s = sink.clone();
@@ -558,6 +880,21 @@ fn attach(
             })),
             &mut token,
         )?;
+
+        // Downloads go to Drift's list instead of the engine's UI. Optional: older runtimes lack it.
+        match webview.cast::<ICoreWebView2_4>() {
+            Ok(webview4) => {
+                let c = ctx.clone();
+                webview4.add_DownloadStarting(
+                    &DownloadStartingEventHandler::create(Box::new(move |_, args| match args {
+                        Some(args) => on_download_starting(tab, &args, &c),
+                        None => Ok(()),
+                    })),
+                    &mut token,
+                )?;
+            }
+            Err(e) => tracing::warn!(error = %e, "no download handling (WebView2 Runtime too old)"),
+        }
 
         // Favicons for the tab strip. Optional: older runtimes lack them.
         match webview.cast::<ICoreWebView2_15>() {
@@ -803,6 +1140,22 @@ fn attach(
             &mut token,
         )?;
 
+        let s = sink.clone();
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(controller) = sender {
+                    let mut factor = 1.0;
+                    controller.ZoomFactor(&mut factor)?;
+                    s.push(EngineEvent::ZoomChanged {
+                        tab,
+                        percent: percent_from_factor(factor),
+                    });
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         let (s, f) = (sink.clone(), filter.clone());
         controller.add_AcceleratorKeyPressed(
             &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
@@ -877,13 +1230,15 @@ fn outcome_for(status: COREWEBVIEW2_WEB_ERROR_STATUS, http_status: i32) -> LoadO
         return LoadOutcome::Success;
     }
     let error = match status {
-        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED => return LoadOutcome::Cancelled,
+        // CONNECTION_ABORTED is how WebView2 reports Chromium's ERR_ABORTED: the navigation
+        // became a download (or a blocked one) or got a 204. Chrome shows no error for these.
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED => return LoadOutcome::Cancelled,
         COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => NavError::Offline,
         COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => NavError::NameNotResolved,
         COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => NavError::Timeout,
         COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT
         | COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
-        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
         | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET => NavError::CannotConnect,
         COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
         | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED

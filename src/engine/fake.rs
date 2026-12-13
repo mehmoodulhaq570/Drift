@@ -1,10 +1,14 @@
 //! A fake [`Engine`] for dispatcher tests: records every call and lets the test decide when the
 //! engine is ready and which operations fail.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use super::{Engine, EngineError, NewWindowRequest};
-use crate::models::{EngineProcess, ProcessKind, Rect, TabId};
+use crate::models::{DownloadId, EngineProcess, ProcessKind, Rect, TabId, Theme};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -25,6 +29,14 @@ pub enum Call {
     TrySuspend(TabId),
     Resume(TabId),
     SetMuted(TabId, bool),
+    SetZoom(TabId, u16),
+    Find(TabId),
+    Print(TabId),
+    ColorScheme(Theme),
+    DownloadFolder(PathBuf),
+    PauseDownload(DownloadId),
+    ResumeDownload(DownloadId),
+    CancelDownload(DownloadId),
     PostJson(TabId, String),
     CloseAll,
 }
@@ -166,6 +178,46 @@ impl Engine for FakeEngine {
 
     fn set_muted(&mut self, tab: TabId, muted: bool) -> Result<(), EngineError> {
         self.record(Call::SetMuted(tab, muted));
+        Ok(())
+    }
+
+    fn set_zoom(&mut self, tab: TabId, percent: u16) -> Result<(), EngineError> {
+        self.record(Call::SetZoom(tab, percent));
+        Ok(())
+    }
+
+    fn find(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::Find(tab));
+        Ok(())
+    }
+
+    fn print(&mut self, tab: TabId) -> Result<(), EngineError> {
+        self.record(Call::Print(tab));
+        Ok(())
+    }
+
+    fn set_color_scheme(&mut self, theme: Theme) -> Result<(), EngineError> {
+        self.record(Call::ColorScheme(theme));
+        Ok(())
+    }
+
+    fn set_download_folder(&mut self, folder: &Path) -> Result<(), EngineError> {
+        self.record(Call::DownloadFolder(folder.to_owned()));
+        Ok(())
+    }
+
+    fn pause_download(&mut self, id: DownloadId) -> Result<(), EngineError> {
+        self.record(Call::PauseDownload(id));
+        Ok(())
+    }
+
+    fn resume_download(&mut self, id: DownloadId) -> Result<(), EngineError> {
+        self.record(Call::ResumeDownload(id));
+        Ok(())
+    }
+
+    fn cancel_download(&mut self, id: DownloadId) -> Result<(), EngineError> {
+        self.record(Call::CancelDownload(id));
         Ok(())
     }
 

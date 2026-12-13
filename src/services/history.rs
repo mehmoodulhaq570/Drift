@@ -215,11 +215,7 @@ pub struct Candidate {
 /// pages whose site starts with the first word first, then by how often they were typed and
 /// visited. Empty `text` matches nothing.
 pub fn suggest_candidates(conn: &Connection, text: &str) -> rusqlite::Result<Vec<Candidate>> {
-    let terms: Vec<String> = text
-        .split_whitespace()
-        .take(MAX_TERMS)
-        .map(|t| format!("%{}%", escape_like(t)))
-        .collect();
+    let terms = like_terms(text);
     let Some(first) = text.split_whitespace().next() else {
         return Ok(Vec::new());
     };
@@ -252,6 +248,14 @@ pub fn suggest_candidates(conn: &Connection, text: &str) -> rusqlite::Result<Vec
         })
     })?
     .collect()
+}
+
+/// A `LIKE … ESCAPE '\'` pattern for each search word of `text` (at most [`MAX_TERMS`]).
+pub fn like_terms(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .take(MAX_TERMS)
+        .map(|t| format!("%{}%", escape_like(t)))
+        .collect()
 }
 
 /// Suggestions the worker sends back: the best few, ranked.
@@ -416,7 +420,7 @@ fn refresh_urls(tx: &rusqlite::Transaction, mut urls: Vec<i64>) -> rusqlite::Res
 }
 
 /// `text` for a `LIKE` pattern with `\` as the escape character.
-fn escape_like(text: &str) -> String {
+pub(crate) fn escape_like(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '%' | '_' | '\\') {

@@ -7,13 +7,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Downloads. A toolbar button shows progress and opens a list of recent downloads with pause, resume,
+  cancel and show in folder; click a finished download to open it. `drift://downloads` (Ctrl+J, or
+  Downloads in the ⋯ menu) lists all downloads by day with search, remove and clear. Downloads keep
+  running when their tab is closed, and a tab with a running download isn't put to sleep. The download
+  folder can be changed on `drift://settings` ([ADR 0014](docs/adr/0014-downloads.md)).
 - Bookmarks. The star at the right end of the address bar (or Ctrl+D) adds the page to the bookmarks bar;
   clicking the filled star removes it.
 - Bookmarks bar under the toolbar, shown by default; Ctrl+Shift+B or the ⋯ menu hides it, and the choice is
   saved as `show_bookmark_bar` in `settings.toml`. Click a bookmark to open it, Ctrl+click or middle-click
   to open it in a new tab. Folders, "Other bookmarks" and » (bookmarks that don't fit) open menus.
   Right-click a bookmark to open it in a new tab or delete it.
+- `drift://bookmarks` (Ctrl+Shift+O, Bookmark manager in the ⋯ menu or the bar's right-click menu): a folder
+  tree and the selected folder's bookmarks. Search titles and addresses across all folders; add bookmarks and
+  folders; edit a bookmark's name, address or folder (pencil button or F2); reorder with drag and drop or
+  Alt+Up/Down, or drop onto a folder to move into it; delete single entries (✕ or Delete) or several with the
+  checkboxes. Deleting a folder with content or several items asks first. Changes made with the star or the
+  bar show up at once ([ADR 0011](docs/adr/0011-bookmarks-manager.md)).
 - Sites on the bookmarks bar keep their icons after 90 days without a visit.
+- `drift://settings` (⋯ menu → Settings): what opens on startup (last tabs or a new tab), theme (system,
+  light or dark, also for pages), search engine (Google, Bing or DuckDuckGo), the bookmarks bar, and the
+  memory settings that were only in `settings.toml` before. Changes apply at once
+  ([ADR 0013](docs/adr/0013-settings-page.md)).
+- Find on page (Ctrl+F or the ⋯ menu) with the engine's find bar, and print (Ctrl+P or the ⋯ menu) with its
+  print preview ([ADR 0012](docs/adr/0012-find-zoom-print.md)).
+- Page zoom: Ctrl+Plus, Ctrl+Minus and Ctrl+0, the ⋯ menu, or Ctrl+wheel. Zoom is remembered per site and
+  applied whenever a tab opens that site. The address bar shows the level (for example "125%") while it
+  isn't 100 %; click it to reset.
+- Address bar suggestions include bookmarks (matched by address or bookmark name), marked with a star and
+  listed above history. A bookmarked site completes inline even if you never visited it.
 - Address bar suggestions while typing: what Enter will do (open or search), pages from history and open
   tabs ("Switch to tab"). Sites you typed before or visit often complete inline. Up/Down choose a row,
   Esc closes the list. Ranking and timing: [ADR 0010](docs/adr/0010-address-bar-suggestions.md).
@@ -21,14 +43,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   with site icons. Search titles and addresses; delete single entries (✕ or the Delete key) or several at
   once with the checkboxes (Shift+click selects a range). Opens in an existing History tab if there is one.
 - History older than 90 days is removed automatically.
-- Internal pages can send requests to Drift; only the history page, in its own tab and not inside a frame,
-  is listened to ([ADR 0009](docs/adr/0009-page-to-host-messages.md)).
+- Internal pages can send requests to Drift; only the history and bookmarks pages, in their own tab and not
+  inside a frame, are listened to ([ADR 0009](docs/adr/0009-page-to-host-messages.md)).
 - Drift records the pages you visit in `%LOCALAPPDATA%\Drift\drift.db` (SQLite). Reloads, restored tabs,
   Drift's own pages and error pages are not recorded, and user names and passwords are removed from
   addresses.
 - The database is written on its own thread, never on the UI thread
   ([ADR 0008](docs/adr/0008-service-worker-and-sqlite.md)). A damaged database is set aside and replaced
   by a new one; the browser keeps working if it can't be opened.
+
+### Fixed
+- Clicking a link to a file no longer replaces the page with an error page; the page stays as it was.
 
 ## [0.4.0] — 2026-12-12 — Adaptive Memory & Performance
 

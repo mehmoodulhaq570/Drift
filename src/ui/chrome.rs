@@ -25,6 +25,10 @@ pub enum ChromeHit {
     Address,
     /// The star in the address pill.
     Star,
+    /// The zoom chip in the address pill (resets the zoom).
+    Zoom,
+    /// The downloads button (shows the downloads flyout).
+    Downloads,
     /// A bookmark on the bar, by index in the bar folder.
     BarItem(usize),
     /// » on the bar: the bookmarks that don't fit.
@@ -61,6 +65,10 @@ pub struct ChromeInput<'a> {
     pub resting: usize,
     /// Show the star (the active page can be bookmarked).
     pub star: bool,
+    /// Show the zoom chip (the active page isn't at 100 %).
+    pub zoom: bool,
+    /// Show the downloads button (something was downloaded in this run).
+    pub downloads: bool,
     /// Show the bookmarks bar.
     pub bar: Option<BarInput<'a>>,
 }
@@ -98,7 +106,7 @@ pub fn layout(input: &ChromeInput) -> ChromeLayout {
     };
     ChromeLayout {
         strip: tab_strip::layout(w, input.tabs, input.pinned, input.active, input.scroll),
-        toolbar: toolbar::layout(w, input.resting > 0),
+        toolbar: toolbar::layout(w, input.resting > 0, input.zoom, input.downloads),
         page,
         fullscreen: input.fullscreen,
         star: input.star,
@@ -121,6 +129,12 @@ impl ChromeLayout {
         let t = &self.toolbar;
         if self.star && t.star.contains(x, y) {
             return Some(ChromeHit::Star);
+        }
+        if t.zoom.is_some_and(|z| z.contains(x, y)) {
+            return Some(ChromeHit::Zoom);
+        }
+        if t.downloads.is_some_and(|d| d.contains(x, y)) {
+            return Some(ChromeHit::Downloads);
         }
         [
             (t.back, ChromeHit::Back),
@@ -170,6 +184,8 @@ mod tests {
             fullscreen,
             resting: 0,
             star: true,
+            zoom: false,
+            downloads: false,
             bar: None,
         }
     }
@@ -204,6 +220,13 @@ mod tests {
             ..input(false)
         });
         assert_eq!(no_star.hit(1000.0, 68.0), Some(ChromeHit::Address));
+        // The zoom chip, left of the star (star 988…1016, chip 934…986).
+        let zoomed = layout(&ChromeInput {
+            zoom: true,
+            ..input(false)
+        });
+        assert_eq!(zoomed.hit(960.0, 68.0), Some(ChromeHit::Zoom));
+        assert_eq!(l.hit(960.0, 68.0), Some(ChromeHit::Address));
         // Between the reload button and the pill.
         assert_eq!(l.hit(200.0, 68.0), None);
         // Title bar hits come from the tab strip.
