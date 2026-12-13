@@ -16,6 +16,8 @@ const TAB_PADDING: f32 = 10.0;
 const CLOSE_SIZE: f32 = 20.0;
 const CLOSE_MARGIN: f32 = 6.0;
 const NEW_TAB_SIZE: f32 = 32.0;
+/// The "InPrivate" label of an InPrivate window, between the logo and the tabs (ADR 0018).
+const LABEL_W: f32 = 78.0;
 /// Empty title bar kept left of the caption buttons so the window can always be dragged.
 const MIN_DRAG: f32 = 40.0;
 
@@ -37,6 +39,8 @@ pub struct TabSlot {
 #[derive(Debug, PartialEq)]
 pub struct StripLayout {
     pub logo: RectF,
+    /// The "InPrivate" label, in an InPrivate window.
+    pub label: Option<RectF>,
     /// Tabs that fit, in strip order. With too many tabs, a run that contains the active one.
     pub tabs: Vec<TabSlot>,
     /// Index of the first shown tab; pass it back as `scroll` so the run stays put.
@@ -49,6 +53,7 @@ pub struct StripLayout {
 /// Lays out the title bar for a window `width` DIPs wide. The first `pinned` tabs are pinned:
 /// compact and always shown. When the other tabs overflow, the shown run starts at `scroll` (the
 /// previous layout's `first`) and only moves to keep the active tab visible.
+#[cfg(test)]
 pub fn layout(
     width: f32,
     tabs: &[TabId],
@@ -56,11 +61,25 @@ pub fn layout(
     active: Option<TabId>,
     scroll: usize,
 ) -> StripLayout {
+    layout_with_label(width, tabs, pinned, active, scroll, false)
+}
+
+/// [`layout`], with the "InPrivate" label before the tabs if `in_private`.
+pub fn layout_with_label(
+    width: f32,
+    tabs: &[TabId],
+    pinned: usize,
+    active: Option<TabId>,
+    scroll: usize,
+    in_private: bool,
+) -> StripLayout {
     let tab_top = (size::TITLEBAR - size::TAB_HEIGHT) / 2.0;
+    let label = in_private.then(|| RectF::new(TABS_X, tab_top, LABEL_W, size::TAB_HEIGHT));
+    let start = label.map_or(TABS_X, |l| l.right() + TAB_GAP);
     let caption_left = width - 3.0 * size::CAPTION_BUTTON_W;
     let pinned = pinned.min(tabs.len());
     let (pinned_tabs, rest) = tabs.split_at(pinned);
-    let tabs_x = TABS_X + pinned as f32 * (size::TAB_PINNED_W + TAB_GAP);
+    let tabs_x = start + pinned as f32 * (size::TAB_PINNED_W + TAB_GAP);
     let available = caption_left - MIN_DRAG - TAB_GAP - NEW_TAB_SIZE - tabs_x;
 
     // How many unpinned tabs fit at minimum width, and which run of them is shown.
@@ -86,7 +105,7 @@ pub fn layout(
         .enumerate()
         .map(|(i, &id)| {
             let rect = RectF::new(
-                TABS_X + i as f32 * (size::TAB_PINNED_W + TAB_GAP),
+                start + i as f32 * (size::TAB_PINNED_W + TAB_GAP),
                 tab_top,
                 size::TAB_PINNED_W,
                 size::TAB_HEIGHT,
@@ -151,7 +170,7 @@ pub fn layout(
             }),
     );
 
-    let after_tabs = slots.last().map_or(TABS_X, |s| s.rect.right() + TAB_GAP);
+    let after_tabs = slots.last().map_or(start, |s| s.rect.right() + TAB_GAP);
     let caption = |i: f32| {
         RectF::new(
             caption_left + i * size::CAPTION_BUTTON_W,
@@ -167,6 +186,7 @@ pub fn layout(
             LOGO_SIZE,
             LOGO_SIZE,
         ),
+        label,
         tabs: slots,
         first: pinned + first,
         new_tab: RectF::new(
@@ -206,6 +226,21 @@ mod tests {
 
     fn ids(n: u64) -> Vec<TabId> {
         (1..=n).map(TabId).collect()
+    }
+
+    #[test]
+    fn an_inprivate_window_shows_its_label_before_the_tabs() {
+        let plain = layout(1280.0, &ids(3), 0, Some(TabId(1)), 0);
+        let l = layout_with_label(1280.0, &ids(3), 0, Some(TabId(1)), 0, true);
+        let label = l.label.unwrap();
+        assert!(plain.label.is_none());
+        assert!(label.x > l.logo.right());
+        assert!(l.tabs[0].rect.x >= label.right());
+        assert_eq!(
+            l.hit(label.x + 4.0, label.y + 4.0),
+            None,
+            "the label drags the window"
+        );
     }
 
     #[test]

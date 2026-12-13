@@ -54,6 +54,11 @@
     width: 52px; height: 52px; border-radius: 16px; background: var(--tile);
     display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 17px;
   }
+  .private-note {
+    width: min(620px, calc(100vw - 48px)); box-sizing: border-box; margin: 0; padding: 14px 18px;
+    border-radius: 12px; background: var(--tile); color: var(--text2); font-size: 13px; line-height: 1.5;
+  }
+  .private-note strong { color: var(--text); }
   @media (max-width: 520px) { nav { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 </style>
 </head>
@@ -71,6 +76,7 @@
     <a href="https://www.bbc.com/news"><span>B</span>BBC News</a>
     <a href="https://www.figma.com/"><span>F</span>Figma</a>
   </nav>
+  {{IN_PRIVATE_NOTE}}
 <script>
   // Filled in by Drift from the configured search engine.
   const SEARCH = "{{SEARCH_TEMPLATE}}";

@@ -207,7 +207,8 @@ pub struct ServiceWorker {
 impl ServiceWorker {
     /// Starts the thread; the database is opened there, so this returns at once. `notify` is
     /// called on the worker thread after each reply is queued.
-    pub fn start(db_path: PathBuf, notify: impl Fn() + Send + 'static) -> Self {
+    /// `in_private`: an InPrivate window's worker, on an in-memory database (ADR 0018).
+    pub fn start(db_path: PathBuf, in_private: bool, notify: impl Fn() + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let replies = Replies::default();
         let out = replies.clone();
@@ -216,7 +217,7 @@ impl ServiceWorker {
         let thread = std::thread::Builder::new()
             .name("drift-services".into())
             .spawn(move || {
-                let mut conn = open(db_path);
+                let mut conn = open(db_path, in_private);
                 if let Some(conn) = conn.as_ref()
                     && let Err(e) = downloads::tidy(conn, unix_ms())
                 {
@@ -322,11 +323,19 @@ fn lock(replies: &Replies) -> std::sync::MutexGuard<'_, Vec<Reply>> {
     replies.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn open(path: PathBuf) -> Option<Connection> {
+fn open(path: PathBuf, in_private: bool) -> Option<Connection> {
     let started = Instant::now();
-    match db::open(&path) {
+    let opened = if in_private {
+        db::open_private(&path)
+    } else {
+        db::open(&path)
+    };
+    match opened {
         Ok(conn) => {
-            info!(ms = started.elapsed().as_millis(), "drift.db opened");
+            info!(
+                ms = started.elapsed().as_millis(),
+                in_private, "drift.db opened"
+            );
             Some(conn)
         }
         Err(e) => {
@@ -602,7 +611,7 @@ mod tests {
         let dir = TempDir::new("order");
         let notified = Arc::new(AtomicUsize::new(0));
         let count = notified.clone();
-        let worker = ServiceWorker::start(dir.0.join("drift.db"), move || {
+        let worker = ServiceWorker::start(dir.0.join("drift.db"), false, move || {
             count.fetch_add(1, Ordering::SeqCst);
         });
         for i in 0..50 {
@@ -646,7 +655,7 @@ mod tests {
     fn a_database_that_wont_open_answers_queries_with_failed() {
         // A folder can't be opened as a database file.
         let dir = TempDir::new("bad");
-        let worker = ServiceWorker::start(dir.0.clone(), || {});
+        let worker = ServiceWorker::start(dir.0.clone(), false, || {});
         worker.send(visit("https://a.test/"));
         worker.send(query(2));
         let reply = loop {
@@ -669,7 +678,7 @@ mod tests {
     #[test]
     fn suggestions_skip_outdated_requests() {
         let dir = TempDir::new("suggest");
-        let worker = ServiceWorker::start(dir.0.join("drift.db"), || {});
+        let worker = ServiceWorker::start(dir.0.join("drift.db"), false, || {});
         worker.send(Job::History(HistoryWrite::Visit {
             url: "https://github.com/".into(),
             title: "GitHub".into(),
@@ -715,7 +724,7 @@ mod tests {
     #[test]
     fn suggestions_carry_ranked_bookmarks_and_their_icons() {
         let dir = TempDir::new("suggest-bookmarks");
-        let worker = ServiceWorker::start(dir.0.join("drift.db"), || {});
+        let worker = ServiceWorker::start(dir.0.join("drift.db"), false, || {});
         worker.send(Job::Bookmarks(BookmarkWrite::Add {
             parent: bookmarks::OTHER,
             title: "Rust book".into(),
@@ -760,7 +769,7 @@ mod tests {
     #[test]
     fn bookmark_changes_answer_with_a_new_snapshot() {
         let dir = TempDir::new("bookmarks");
-        let worker = ServiceWorker::start(dir.0.join("drift.db"), || {});
+        let worker = ServiceWorker::start(dir.0.join("drift.db"), false, || {});
         worker.send(Job::Bookmarks(BookmarkWrite::Add {
             parent: bookmarks::BAR,
             title: "A".into(),

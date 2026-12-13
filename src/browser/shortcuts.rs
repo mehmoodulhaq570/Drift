@@ -20,6 +20,7 @@ mod vk {
     pub const F: u32 = 0x46;
     pub const H: u32 = 0x48;
     pub const L: u32 = 0x4C;
+    pub const N: u32 = 0x4E;
     pub const O: u32 = 0x4F;
     pub const J: u32 = 0x4A;
     pub const R: u32 = 0x52;
@@ -71,6 +72,7 @@ pub fn command_for(chord: KeyChord) -> Option<Command> {
         (D, true, false, false) => Command::ToggleBookmark,
         (B, true, true, false) => Command::ToggleBookmarkBar,
         (O, true, true, false) => Command::OpenBookmarks,
+        (N, true, true, false) => Command::NewInPrivateWindow,
         (J, true, false, false) => Command::OpenDownloads,
         (T, true, true, false) => Command::ReopenClosedTab,
         (W, true, false, false) | (F4, true, false, false) => Command::CloseActiveTab,
@@ -223,6 +225,10 @@ mod tests {
         assert_eq!(
             command_for(chord(vk::O, true, true, false)),
             Some(Command::OpenBookmarks)
+        );
+        assert_eq!(
+            command_for(chord(vk::N, true, true, false)),
+            Some(Command::NewInPrivateWindow)
         );
         assert_eq!(
             command_for(chord(vk::J, true, false, false)),

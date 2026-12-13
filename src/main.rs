@@ -22,7 +22,16 @@ use platform::paths::DriftPaths;
 
 fn main() -> ExitCode {
     let started = Instant::now();
-    let paths = DriftPaths::from_env();
+    // `drift.exe --inprivate [url]` is an InPrivate window (ADR 0018).
+    let mut args = std::env::args().skip(1).peekable();
+    let in_private = args
+        .next_if(|a| a == platform::shell::IN_PRIVATE_ARG)
+        .is_some();
+    let paths = if in_private {
+        DriftPaths::from_env().in_private()
+    } else {
+        DriftPaths::from_env()
+    };
     if let Err(e) = paths.create_dirs() {
         platform::window::error_dialog(
             None,
@@ -33,11 +42,16 @@ fn main() -> ExitCode {
     if let Err(e) = app::logging::init(&paths.logs) {
         eprintln!("logging disabled: {e}");
     }
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Drift starting");
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        in_private,
+        pid = std::process::id(),
+        "Drift starting"
+    );
 
     // `drift.exe <url or search>` opens that in a new tab after restoring the session.
-    let open_url = std::env::args()
-        .nth(1)
+    let open_url = args
+        .next()
         .and_then(|arg| navigation::resolve(&arg, &SearchEngine::GOOGLE).ok())
         .map(|r| r.into_url());
 

@@ -67,6 +67,31 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
     }
 }
 
+/// The database of an InPrivate window (ADR 0018): a new one in memory, gone when Drift closes.
+/// It starts with the site icons and zoom levels of `path`. Bookmarks are the exception: the
+/// file's bookmarks table is attached in place of the in-memory one, so the bookmarks bar shows
+/// them and a bookmark added in an InPrivate window is kept. Nothing else reaches the file.
+pub fn open_private(path: &Path) -> Result<Connection, DbError> {
+    // The file gets the current schema first: it may not exist yet, or be older.
+    drop(open(path)?);
+    let mut conn = Connection::open_in_memory()?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    migrate(&mut conn)?;
+    conn.execute(
+        "ATTACH DATABASE ?1 AS disk",
+        [path.to_string_lossy().as_ref()],
+    )?;
+    // Unqualified names look in `main` first, then in attached databases: with `main.bookmarks`
+    // gone, `bookmarks` means the file's table.
+    conn.execute_batch(
+        "INSERT INTO main.favicons SELECT * FROM disk.favicons;
+         INSERT INTO main.zoom_levels SELECT * FROM disk.zoom_levels;
+         DROP TABLE main.bookmarks;",
+    )?;
+    Ok(conn)
+}
+
 /// An empty database in memory, fully migrated (tests).
 #[cfg(test)]
 pub fn open_in_memory() -> Connection {
@@ -177,6 +202,60 @@ mod tests {
             .pragma_query_value(None, "journal_mode", |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn an_inprivate_database_keeps_only_bookmarks_on_disk() {
+        let dir = TempDir::new("private");
+        let path = dir.0.join("drift.db");
+        {
+            let conn = open(&path).unwrap();
+            conn.execute_batch(
+                "INSERT INTO urls (url, last_visit) VALUES ('https://old.test/', 1);
+                 INSERT INTO favicons (host, png, updated) VALUES ('old.test', x'01', 1);
+                 INSERT INTO zoom_levels (host, percent) VALUES ('old.test', 150);",
+            )
+            .unwrap();
+        }
+        let count = |conn: &Connection, sql: &str| -> i64 {
+            conn.query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        {
+            let private = open_private(&path).unwrap();
+            assert_eq!(
+                count(&private, "SELECT COUNT(*) FROM urls"),
+                0,
+                "no history"
+            );
+            assert_eq!(count(&private, "SELECT COUNT(*) FROM favicons"), 1);
+            assert_eq!(count(&private, "SELECT COUNT(*) FROM zoom_levels"), 1);
+            private
+                .execute_batch(
+                    "INSERT INTO urls (url, last_visit) VALUES ('https://secret.test/', 2);
+                     INSERT INTO favicons (host, png, updated) VALUES ('secret.test', x'01', 2);
+                     INSERT INTO zoom_levels (host, percent) VALUES ('secret.test', 200);
+                     INSERT INTO bookmarks (parent_id, kind, title, url, position, created)
+                     VALUES (1, 1, 'Kept', 'https://kept.test/', 0, 2);",
+                )
+                .unwrap();
+        }
+        let conn = open(&path).unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM urls"), 1);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM favicons WHERE host = 'secret.test'"
+            ),
+            0
+        );
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM zoom_levels"), 1);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM bookmarks WHERE url = 'https://kept.test/'"
+            ),
+            1
+        );
     }
 
     #[test]

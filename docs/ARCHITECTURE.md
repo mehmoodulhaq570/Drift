@@ -947,7 +947,9 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
   Latency met 2026-12-12 (p95 15.4 ms keystroke → dropdown, ADR 0010); UI-thread blocking not measured yet.
 - [ ] Permission decisions persist and can be revoked from settings and site info.
 - [ ] Clearing data actually removes cookies/cache (verified on a test site).
-- [ ] InPrivate window leaves no history, cookies or cache on disk after close.
+- [x] InPrivate window leaves no history, cookies or cache on disk after close.
+  Verified 2026-12-13 (ADR 0018): drift.db, session.toml, settings.toml unchanged; WebView2's InPrivate
+  profile folder holds only empty databases.
 - [ ] Download of a 1 GB file survives pause/resume.
 - [ ] Settings changes apply live without restart where possible.
 

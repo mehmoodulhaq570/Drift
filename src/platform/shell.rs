@@ -163,3 +163,16 @@ fn in_background(work: impl FnOnce() + Send + 'static) {
         warn!(error = %e, "couldn't start a shell thread");
     }
 }
+
+/// Starts another Drift as an InPrivate window (ADR 0018). It inherits this process's
+/// environment, so it uses the same data folder and engine options.
+pub fn start_in_private_window() -> std::io::Result<()> {
+    let exe = std::env::current_exe()?;
+    std::process::Command::new(exe)
+        .arg(IN_PRIVATE_ARG)
+        .spawn()
+        .map(drop)
+}
+
+/// The command-line switch of an InPrivate window.
+pub const IN_PRIVATE_ARG: &str = "--inprivate";

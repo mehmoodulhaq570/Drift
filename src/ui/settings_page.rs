@@ -25,7 +25,8 @@ pub fn install(folder: &Path) -> io::Result<()> {
 
 /// The current settings, in the shape the page sends changes in, plus the folder downloads go to
 /// (`download_folder`: the setting or the Windows Downloads folder), which the page only shows.
-pub fn settings_json(settings: &Settings, download_folder: &str) -> String {
+/// `in_private`: the page says changes aren't saved.
+pub fn settings_json(settings: &Settings, download_folder: &str, in_private: bool) -> String {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Flat<'a> {
@@ -42,6 +43,7 @@ pub fn settings_json(settings: &Settings, download_folder: &str) -> String {
         never_sleep_sites: &'a [String],
         download_folder: &'a str,
         custom_download_folder: bool,
+        in_private: bool,
     }
     #[derive(Serialize)]
     struct Message<'a> {
@@ -65,6 +67,7 @@ pub fn settings_json(settings: &Settings, download_folder: &str) -> String {
             never_sleep_sites: &r.never_sleep_sites,
             download_folder,
             custom_download_folder: settings.download_folder.is_some(),
+            in_private,
         },
     };
     // Serializing strings, enums and booleans into a String can't fail.
@@ -148,16 +151,18 @@ mod tests {
     fn what_the_page_is_sent_reads_back_as_a_change_of_nothing() {
         let mut settings = Settings::default();
         settings.resource_preferences.never_sleep_sites = vec!["youtube.com".into()];
-        let json = settings_json(&settings, r"C:\Users\a\Downloads");
+        let json = settings_json(&settings, r"C:\Users\a\Downloads", false);
         assert!(json.starts_with(r#"{"type":"settings","settings":{"startup":"restore","#));
         // The page sends changes in the same shape, so the same values change nothing. The
-        // download folder is only shown: it can't be sent back as a change.
+        // download folder and the InPrivate flag are only shown: they can't be sent back.
         let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["settings"]["downloadFolder"], r"C:\Users\a\Downloads");
         assert_eq!(value["settings"]["customDownloadFolder"], false);
+        assert_eq!(value["settings"]["inPrivate"], false);
         let shown = value["settings"].as_object_mut().unwrap();
         shown.remove("downloadFolder");
         shown.remove("customDownloadFolder");
+        shown.remove("inPrivate");
         let change = serde_json::json!({ "type": "change", "changes": value["settings"] });
         let Some(PageRequest::Change(changes)) = parse(&change.to_string()) else {
             panic!("not a change");

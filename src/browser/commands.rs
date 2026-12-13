@@ -15,6 +15,8 @@ pub enum Command {
     FocusAddressBar,
     /// Opens the new-tab page at the end of the strip and activates it.
     NewTab,
+    /// Opens an InPrivate window: another Drift process (ADR 0018).
+    NewInPrivateWindow,
     CloseTab(TabId),
     CloseActiveTab,
     /// Closes every other unpinned tab.

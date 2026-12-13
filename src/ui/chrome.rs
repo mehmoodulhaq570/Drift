@@ -77,6 +77,8 @@ pub struct ChromeInput<'a> {
     pub downloads: bool,
     /// Show the bookmarks bar.
     pub bar: Option<BarInput<'a>>,
+    /// An InPrivate window: the title bar says so.
+    pub in_private: bool,
 }
 
 /// The bookmarks bar's chips, measured by the caller ([`bookmark_bar::chip_width`]).
@@ -111,7 +113,14 @@ pub fn layout(input: &ChromeInput) -> ChromeLayout {
         )
     };
     ChromeLayout {
-        strip: tab_strip::layout(w, input.tabs, input.pinned, input.active, input.scroll),
+        strip: tab_strip::layout_with_label(
+            w,
+            input.tabs,
+            input.pinned,
+            input.active,
+            input.scroll,
+            input.in_private,
+        ),
         toolbar: toolbar::layout(w, input.resting > 0, input.zoom, input.downloads),
         page,
         fullscreen: input.fullscreen,
@@ -198,6 +207,7 @@ mod tests {
             site: false,
             downloads: false,
             bar: None,
+            in_private: false,
         }
     }
 

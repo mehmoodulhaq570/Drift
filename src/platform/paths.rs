@@ -13,6 +13,9 @@ pub struct DriftPaths {
     pub db: PathBuf,
     /// Drift's internal pages (new-tab page), served to web views from a virtual host.
     pub pages: PathBuf,
+    /// An InPrivate window (ADR 0018): browsing data stays in memory. Its internal pages have
+    /// their own folder, so its new-tab page doesn't replace the normal one.
+    pub in_private: bool,
 }
 
 impl DriftPaths {
@@ -31,7 +34,15 @@ impl DriftPaths {
             session: root.join("session.toml"),
             db: root.join("drift.db"),
             pages: root.join("pages"),
+            in_private: false,
         }
+    }
+
+    /// The same places for an InPrivate window.
+    pub fn in_private(mut self) -> Self {
+        self.pages = self.pages.with_file_name("inprivate-pages");
+        self.in_private = true;
+        self
     }
 
     pub fn create_dirs(&self) -> io::Result<()> {
@@ -53,5 +64,12 @@ mod tests {
         assert_eq!(p.settings, PathBuf::from(r"C:\Data\Drift\settings.toml"));
         assert_eq!(p.pages, PathBuf::from(r"C:\Data\Drift\pages"));
         assert_eq!(p.session, PathBuf::from(r"C:\Data\Drift\session.toml"));
+        let private = p.in_private();
+        assert!(private.in_private);
+        assert_eq!(
+            private.pages,
+            PathBuf::from(r"C:\Data\Drift\inprivate-pages")
+        );
+        assert_eq!(private.db, PathBuf::from(r"C:\Data\Drift\drift.db"));
     }
 }
