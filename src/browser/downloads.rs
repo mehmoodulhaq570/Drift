@@ -23,11 +23,20 @@ pub struct Download {
     pub state: DownloadState,
     pub error: Option<DownloadError>,
     pub can_resume: bool,
+    /// A file type that can run code, saved under a temporary name (`path`): where it goes if
+    /// the user keeps it (ADR 0016).
+    pub keep_as: Option<String>,
 }
 
 impl Download {
+    /// The name it is shown with: its real name also while it waits to be kept.
     pub fn file_name(&self) -> &str {
-        file_name(&self.path)
+        file_name(self.keep_as.as_deref().unwrap_or(&self.path))
+    }
+
+    /// Finished, but dangerous and not kept yet: the user chooses Keep or Discard.
+    pub fn needs_decision(&self) -> bool {
+        self.keep_as.is_some() && self.state == DownloadState::Completed
     }
 
     /// 0.0–1.0 while the size is known.
@@ -122,6 +131,32 @@ impl Downloads {
     }
 
     /// The tab started a download that is still running or paused: it must not sleep.
+    /// A dangerous download was kept and now has `path`.
+    pub fn kept(&mut self, id: DownloadId, path: String) -> bool {
+        let Some(d) = self.list.iter_mut().find(|d| d.id == id) else {
+            return false;
+        };
+        d.path = path;
+        d.keep_as = None;
+        true
+    }
+
+    /// A dangerous download was discarded: its file is gone.
+    pub fn discarded(&mut self, id: DownloadId) -> bool {
+        let Some(d) = self
+            .list
+            .iter_mut()
+            .find(|d| d.needs_decision() && d.id == id)
+        else {
+            return false;
+        };
+        if let Some(real) = d.keep_as.take() {
+            d.path = real;
+        }
+        d.state = DownloadState::Cancelled;
+        true
+    }
+
     pub fn tab_is_downloading(&self, tab: TabId) -> bool {
         self.list
             .iter()
@@ -129,8 +164,10 @@ impl Downloads {
     }
 
     /// Removes a finished download from the list (it stays in the database).
+    /// Running downloads, and dangerous ones waiting to be kept, stay.
     pub fn remove(&mut self, id: DownloadId) {
-        self.list.retain(|d| d.id != id || d.state.is_active());
+        self.list
+            .retain(|d| d.id != id || d.state.is_active() || d.keep_as.is_some());
     }
 
     /// The flyout was opened: the button's dot goes.
@@ -175,6 +212,7 @@ mod tests {
             state: DownloadState::InProgress,
             error: None,
             can_resume: false,
+            keep_as: None,
         }
     }
 

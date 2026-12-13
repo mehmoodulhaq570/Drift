@@ -57,7 +57,10 @@
   .gone .name, .gone .file { color: var(--text2); }
   .gone .name { text-decoration: line-through; }
   .meta { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-  .meta.failed { color: var(--danger); }
+  .meta.failed, .meta.danger { color: var(--danger); }
+  button.choice { background: var(--tile); font-weight: 600; }
+  button.choice:hover { background: var(--hover); }
+  button.choice.discard { color: var(--accent); }
   .bar { height: 3px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; }
   .bar > div { height: 100%; background: var(--accent); }
   .paused .bar > div { background: var(--text2); }
@@ -142,12 +145,14 @@
     const li = el('li', 'row');
     li.dataset.id = d.id;
     const active = d.state === 'in_progress' || d.state === 'paused';
+    // A finished dangerous file waits for Keep or Discard (ADR 0016): it can't be opened yet.
+    const decide = !!d.needsDecision;
     li.classList.toggle('paused', d.state === 'paused');
     li.classList.toggle('gone', d.state === 'cancelled' || d.state === 'failed');
     li.innerHTML = '<svg class="file" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M4 1.75h5.5l3 3v9.5H4z M9.5 1.75v3h3"/></svg>';
     const body = el('div', 'body');
     let name;
-    if (d.state === 'completed') {
+    if (d.state === 'completed' && !decide) {
       name = el('a', 'name', d.fileName);
       name.href = '#';
       name.title = 'Open ' + d.fileName;
@@ -155,7 +160,9 @@
     } else {
       name = el('span', 'name', d.fileName);
     }
-    const m = el('div', 'meta' + (d.state === 'failed' ? ' failed' : ''), meta(d));
+    const m = decide
+      ? el('div', 'meta danger', 'This type of file can harm your computer')
+      : el('div', 'meta' + (d.state === 'failed' ? ' failed' : ''), meta(d));
     m.title = d.url;
     body.append(name, m);
     if (active && d.total) {
@@ -166,6 +173,17 @@
       body.append(bar);
     }
     const actions = el('div', 'actions');
+    if (decide) {
+      for (const [type, label] of [['keep', 'Keep'], ['discard', 'Discard']]) {
+        const b = el('button', 'choice ' + type, label);
+        b.type = 'button';
+        b.setAttribute('aria-label', label + ' ' + d.fileName);
+        b.addEventListener('click', () => send({ type, key: d.key }));
+        actions.append(b);
+      }
+      li.append(body, actions);
+      return li;
+    }
     if (d.key != null && d.state === 'in_progress') actions.append(button('pause', 'Pause', () => send({ type: 'pause', key: d.key })));
     if (d.key != null && (d.state === 'paused' || (d.state === 'failed' && d.canResume))) actions.append(button('resume', 'Resume', () => send({ type: 'resume', key: d.key })));
     if (d.key != null && (active || (d.state === 'failed' && d.canResume))) actions.append(button('cancel', 'Cancel', () => send({ type: 'cancel', key: d.key })));

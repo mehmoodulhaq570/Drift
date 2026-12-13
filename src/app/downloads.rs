@@ -58,6 +58,16 @@ impl App {
         self.invalidate_chrome();
     }
 
+    /// The Save dialog closed (`None`: cancelled, and so is the download).
+    pub fn on_save_path_chosen(
+        &mut self,
+        request: crate::engine::SaveRequest,
+        path: Option<std::path::PathBuf>,
+    ) {
+        self.browser.finish_save_as(request, path);
+        self.apply_effects();
+    }
+
     pub(super) fn hide_downloads(&mut self) {
         self.flyout.hide();
     }
@@ -76,6 +86,8 @@ impl App {
             Some(FlyoutHit::Button(id, Action::Resume)) => Command::ResumeDownload(id),
             Some(FlyoutHit::Button(id, Action::Cancel)) => Command::CancelDownload(id),
             Some(FlyoutHit::Button(id, Action::Show)) => Command::ShowDownload(id),
+            Some(FlyoutHit::Button(id, Action::Keep)) => Command::KeepDownload(id),
+            Some(FlyoutHit::Button(id, Action::Discard)) => Command::DiscardDownload(id),
             Some(FlyoutHit::SeeAll) => Command::OpenDownloads,
             None => return,
         };

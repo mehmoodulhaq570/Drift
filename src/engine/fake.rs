@@ -7,8 +7,13 @@ use std::{
     rc::Rc,
 };
 
-use super::{Engine, EngineError, NewWindowRequest};
-use crate::models::{DownloadId, EngineProcess, ProcessKind, Rect, TabId, Theme};
+use super::{
+    Engine, EngineError, NewWindowRequest, PermissionAnswer, PermissionRequest, SaveRequest,
+};
+use crate::models::{
+    ClearData, DownloadId, EngineProcess, PermissionKind, PermissionState, ProcessKind, Rect,
+    TabId, Theme, TrackingPrevention,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -37,6 +42,12 @@ pub enum Call {
     PauseDownload(DownloadId),
     ResumeDownload(DownloadId),
     CancelDownload(DownloadId),
+    AnswerPermission(PermissionRequest, PermissionAnswer),
+    AskWhereToSave(bool),
+    TrackingPrevention(TrackingPrevention),
+    ClearBrowsingData(ClearData, Option<i64>),
+    FinishSaveAs(SaveRequest, Option<PathBuf>),
+    SitePermission(String, PermissionKind, Option<PermissionState>),
     PostJson(TabId, String),
     CloseAll,
 }
@@ -219,6 +230,41 @@ impl Engine for FakeEngine {
     fn cancel_download(&mut self, id: DownloadId) -> Result<(), EngineError> {
         self.record(Call::CancelDownload(id));
         Ok(())
+    }
+
+    fn set_tracking_prevention(&mut self, level: TrackingPrevention) -> Result<(), EngineError> {
+        self.record(Call::TrackingPrevention(level));
+        Ok(())
+    }
+
+    fn clear_browsing_data(
+        &mut self,
+        what: ClearData,
+        since: Option<i64>,
+    ) -> Result<(), EngineError> {
+        self.record(Call::ClearBrowsingData(what, since));
+        Ok(())
+    }
+
+    fn set_ask_where_to_save(&mut self, ask: bool) {
+        self.record(Call::AskWhereToSave(ask));
+    }
+
+    fn finish_save_as(&mut self, request: SaveRequest, path: Option<&Path>) {
+        self.record(Call::FinishSaveAs(request, path.map(Path::to_owned)));
+    }
+
+    fn answer_permission(&mut self, request: PermissionRequest, answer: PermissionAnswer) {
+        self.record(Call::AnswerPermission(request, answer));
+    }
+
+    fn set_site_permission(
+        &mut self,
+        origin: &str,
+        kind: PermissionKind,
+        state: Option<PermissionState>,
+    ) {
+        self.record(Call::SitePermission(origin.to_owned(), kind, state));
     }
 
     fn post_json(

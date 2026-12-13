@@ -10,7 +10,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-use crate::models::{ResourcePreferences, SearchProvider, Startup, Theme};
+use crate::models::{ResourcePreferences, SearchProvider, Startup, Theme, TrackingPrevention};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,6 +20,10 @@ pub struct Settings {
     pub theme: Theme,
     pub search_engine: SearchProvider,
     pub show_bookmark_bar: bool,
+    /// Each download asks where to save it (ADR 0016).
+    pub ask_where_to_save: bool,
+    /// How strictly trackers are blocked (ADR 0017).
+    pub tracking_prevention: TrackingPrevention,
     /// Where downloads are saved; not set means the Windows Downloads folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_folder: Option<PathBuf>,
@@ -33,6 +37,8 @@ impl Default for Settings {
             theme: Theme::default(),
             search_engine: SearchProvider::default(),
             show_bookmark_bar: true,
+            ask_where_to_save: false,
+            tracking_prevention: TrackingPrevention::default(),
             download_folder: None,
             resource_preferences: ResourcePreferences::default(),
         }
@@ -47,6 +53,8 @@ const HEADER: &str = "\
 # theme = \"system\" (default) | \"light\" | \"dark\"
 # search_engine = \"google\" (default) | \"bing\" | \"duck_duck_go\"
 # show_bookmark_bar = true | false   (Ctrl+Shift+B)
+# ask_where_to_save = true | false (default)   (each download opens the Save dialog)
+# tracking_prevention = \"off\" | \"basic\" | \"balanced\" (default) | \"strict\"
 # download_folder = 'D:\\Downloads'  (not set: the Windows Downloads folder)
 #
 # [resource_preferences]

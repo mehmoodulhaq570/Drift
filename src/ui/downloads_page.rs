@@ -28,6 +28,8 @@ struct Live {
     received: u64,
     total: Option<u64>,
     can_resume: bool,
+    /// Finished but dangerous: the page offers Keep and Discard (ADR 0016).
+    needs_decision: bool,
 }
 
 impl From<&Download> for Live {
@@ -39,6 +41,7 @@ impl From<&Download> for Live {
             received: d.received,
             total: d.total,
             can_resume: d.can_resume,
+            needs_decision: d.needs_decision(),
         }
     }
 }
@@ -49,6 +52,7 @@ struct Item<'a> {
     #[serde(flatten)]
     row: &'a DownloadRow,
     can_resume: bool,
+    needs_decision: bool,
 }
 
 /// The list from the database, with this run's downloads as they are right now (the database
@@ -79,12 +83,13 @@ pub fn list_json(rows: Option<&[DownloadRow]>, live: &Downloads) -> String {
             Message::List {
                 items: merged
                     .iter()
-                    .map(|row| Item {
-                        row,
-                        can_resume: row
-                            .key
-                            .and_then(|k| live.get(DownloadId(k)))
-                            .is_some_and(|d| d.can_resume),
+                    .map(|row| {
+                        let d = row.key.and_then(|k| live.get(DownloadId(k)));
+                        Item {
+                            row,
+                            can_resume: d.is_some_and(|d| d.can_resume),
+                            needs_decision: d.is_some_and(Download::needs_decision),
+                        }
                     })
                     .collect(),
             }
@@ -143,6 +148,7 @@ mod tests {
             state: DownloadState::InProgress,
             error: None,
             can_resume: false,
+            keep_as: None,
         });
         live.changed(DownloadId(4), DownloadState::Paused, None, true, 40);
         let rows = [

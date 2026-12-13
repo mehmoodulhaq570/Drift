@@ -10,14 +10,15 @@ use std::{
 
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
-    CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, FaviconChangedEventHandler,
     FindStartCompletedHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
     MoveFocusRequestedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, SetPermissionStateCompletedHandler,
     SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler, ZoomFactorChangedEventHandler,
 };
@@ -26,11 +27,16 @@ use windows::{
     core::{BOOL, Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w},
 };
 
-use super::{Engine, EngineError, EngineEvent, EventSink, NewWindowRequest};
+use super::{
+    Engine, EngineError, EngineEvent, EventSink, NewWindowRequest, PermissionAnswer,
+    PermissionRequest, SaveRequest,
+};
 use crate::{
     models::{
-        DownloadError, DownloadId, DownloadState, EngineProcess, KeyChord, KeyDisposition,
-        LoadOutcome, NavError, ProcessKind, Rect, TabId, Theme, url_host,
+        ClearData, DownloadError, DownloadId, DownloadState, EngineProcess, KeyChord,
+        KeyDisposition, LoadOutcome, NavError, PermissionKind, PermissionState, ProcessKind, Rect,
+        TabId, Theme, TrackingPrevention, file_name, is_dangerous, origin_of, unconfirmed_path,
+        url_host,
         zoom::{factor_from_percent, percent_from_factor},
     },
     platform,
@@ -62,6 +68,45 @@ impl PendingWindow {
     }
 }
 
+/// A permission request held open (deferred) until the user answers it.
+struct PendingPermission {
+    tab: TabId,
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+impl PendingPermission {
+    fn complete(self, answer: PermissionAnswer) {
+        let state = match answer {
+            PermissionAnswer::Allow => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            PermissionAnswer::Block | PermissionAnswer::Dismiss => {
+                COREWEBVIEW2_PERMISSION_STATE_DENY
+            }
+        };
+        // SAFETY: UI-thread calls on a live deferred request.
+        unsafe {
+            // Saving needs `_3`; without it the engine saves the answer itself (its default).
+            if let Ok(args3) = self
+                .args
+                .cast::<ICoreWebView2PermissionRequestedEventArgs3>()
+            {
+                let _ = args3.SetSavesInProfile(answer != PermissionAnswer::Dismiss);
+            }
+            if let Err(e) = self.args.SetState(state) {
+                tracing::debug!(tab = ?self.tab, error = %e, "couldn't answer a permission request");
+            }
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+/// A download held (deferred) while the user chooses where to save it.
+struct PendingSave {
+    tab: TabId,
+    args: ICoreWebView2DownloadStartingEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
 /// State written by WebView2 callbacks. Borrows are always short and never span a COM call.
 #[derive(Default)]
 struct Shared {
@@ -77,6 +122,15 @@ struct Shared {
     /// Views of closed tabs that still have downloads: a download keeps going without its view,
     /// but its events stop, so the view is kept (hidden) until they end (ADR 0014).
     parked: HashMap<TabId, View>,
+    /// Every download waits for a path from the app (ADR 0016).
+    ask_where_to_save: bool,
+    saves: HashMap<u64, PendingSave>,
+    next_save: u64,
+    /// Permission requests waiting for the user (ADR 0015).
+    permissions: HashMap<u64, PendingPermission>,
+    next_permission: u64,
+    /// Site permissions to set in the profile once there is a view to reach it through.
+    queued_permissions: Vec<(String, PermissionKind, Option<PermissionState>)>,
 }
 
 /// Maps `https://{host}/` to a local folder in every view (Drift's internal pages).
@@ -233,10 +287,20 @@ impl Engine for WebView2Engine {
 
     fn destroy_view(&mut self, tab: TabId) {
         // Release the borrow before calling into WebView2 (ADR 0003).
-        let view = {
+        let (view, requests) = {
             let mut shared = self.ctx.shared.borrow_mut();
+            let ids: Vec<u64> = shared
+                .permissions
+                .iter()
+                .filter(|(_, p)| p.tab == tab)
+                .map(|(&id, _)| id)
+                .collect();
+            let requests: Vec<PendingPermission> = ids
+                .iter()
+                .filter_map(|id| shared.permissions.remove(id))
+                .collect();
             let view = shared.views.remove(&tab);
-            match view {
+            let view = match view {
                 Some(view) if shared.downloads.values().any(|(t, _)| *t == tab) => {
                     shared.parked.insert(tab, view.clone());
                     tracing::debug!(?tab, "view kept for its downloads");
@@ -244,8 +308,12 @@ impl Engine for WebView2Engine {
                     None
                 }
                 view => view,
-            }
+            };
+            (view, requests)
         };
+        for request in requests {
+            request.complete(PermissionAnswer::Dismiss);
+        }
         if let Some(view) = view {
             close_controller(tab, &view);
         }
@@ -438,6 +506,134 @@ impl Engine for WebView2Engine {
         Ok(())
     }
 
+    fn set_tracking_prevention(
+        &mut self,
+        level: TrackingPrevention,
+    ) -> std::result::Result<(), EngineError> {
+        self.update_profile(|p| p.tracking_prevention = level)
+    }
+
+    fn clear_browsing_data(
+        &mut self,
+        what: ClearData,
+        since: Option<i64>,
+    ) -> std::result::Result<(), EngineError> {
+        let webview = self
+            .ctx
+            .shared
+            .borrow()
+            .views
+            .values()
+            .next()
+            .map(|v| v.webview.clone())
+            .ok_or(EngineError::NotReady)?;
+        let mut kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(0);
+        for (on, kind) in [
+            (
+                what.history,
+                COREWEBVIEW2_BROWSING_DATA_KINDS_BROWSING_HISTORY,
+            ),
+            (what.cookies, COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE),
+            (what.cache, COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE),
+            (
+                what.downloads,
+                COREWEBVIEW2_BROWSING_DATA_KINDS_DOWNLOAD_HISTORY,
+            ),
+        ] {
+            if on {
+                kinds.0 |= kind.0;
+            }
+        }
+        let sink = self.ctx.sink.clone();
+        let done = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+            if let Err(e) = &result {
+                tracing::warn!(error = %e, "clearing browsing data failed");
+            }
+            sink.push(EngineEvent::BrowsingDataCleared { ok: result.is_ok() });
+            Ok(())
+        }));
+        // SAFETY: UI-thread calls on a live webview and its profile; completion arrives through
+        // the message loop.
+        unsafe {
+            let profile = webview
+                .cast::<ICoreWebView2_13>()?
+                .Profile()?
+                .cast::<ICoreWebView2Profile2>()?;
+            match since {
+                Some(since) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| d.as_secs_f64());
+                    profile.ClearBrowsingDataInTimeRange(
+                        kinds,
+                        since as f64 / 1000.0,
+                        now + 60.0,
+                        &done,
+                    )?;
+                }
+                None => profile.ClearBrowsingData(kinds, &done)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn set_ask_where_to_save(&mut self, ask: bool) {
+        self.ctx.shared.borrow_mut().ask_where_to_save = ask;
+    }
+
+    fn finish_save_as(&mut self, request: SaveRequest, path: Option<&Path>) {
+        let Some(save) = self.ctx.shared.borrow_mut().saves.remove(&request.0) else {
+            tracing::debug!(?request, "download to save is already gone");
+            return;
+        };
+        // SAFETY: UI-thread calls on a live deferred download; no state borrow is held.
+        let result = unsafe {
+            match path {
+                Some(path) => save
+                    .args
+                    .SetResultFilePath(&HSTRING::from(path))
+                    .and_then(|()| start_download(save.tab, &save.args, &self.ctx)),
+                None => save.args.SetCancel(true),
+            }
+        };
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "couldn't start the download");
+        }
+        // SAFETY: as above; completing lets the engine go on with the download (or drop it).
+        let _ = unsafe { save.deferral.Complete() };
+    }
+
+    fn answer_permission(&mut self, request: PermissionRequest, answer: PermissionAnswer) {
+        let pending = self.ctx.shared.borrow_mut().permissions.remove(&request.0);
+        match pending {
+            Some(pending) => pending.complete(answer),
+            None => tracing::debug!(?request, "permission request already gone"),
+        }
+    }
+
+    fn set_site_permission(
+        &mut self,
+        origin: &str,
+        kind: PermissionKind,
+        state: Option<PermissionState>,
+    ) {
+        let any = {
+            let mut shared = self.ctx.shared.borrow_mut();
+            let any = shared.views.values().next().map(|v| v.webview.clone());
+            if any.is_none() {
+                shared
+                    .queued_permissions
+                    .push((origin.to_owned(), kind, state));
+            }
+            any
+        };
+        if let Some(webview) = any
+            && let Err(e) = set_profile_permission(&webview, origin, kind, state)
+        {
+            tracing::warn!(error = %e, "couldn't set a site permission in the profile");
+        }
+    }
+
     fn set_color_scheme(&mut self, theme: Theme) -> std::result::Result<(), EngineError> {
         self.update_profile(|p| p.color_scheme = theme)
     }
@@ -473,7 +669,7 @@ impl Engine for WebView2Engine {
     }
 
     fn close_all(&mut self) {
-        let (views, windows): (Vec<View>, Vec<PendingWindow>) = {
+        let (views, windows, requests): (Vec<View>, Vec<PendingWindow>, Vec<PendingPermission>) = {
             let mut shared = self.ctx.shared.borrow_mut();
             shared.env = None;
             shared.downloads.clear();
@@ -481,10 +677,29 @@ impl Engine for WebView2Engine {
             (
                 shared.views.drain().map(|(_, v)| v).chain(parked).collect(),
                 shared.new_windows.drain().map(|(_, w)| w).collect(),
+                shared.permissions.drain().map(|(_, p)| p).collect(),
             )
         };
         for window in windows {
             window.cancel();
+        }
+        for request in requests {
+            request.complete(PermissionAnswer::Dismiss);
+        }
+        let saves: Vec<PendingSave> = self
+            .ctx
+            .shared
+            .borrow_mut()
+            .saves
+            .drain()
+            .map(|(_, s)| s)
+            .collect();
+        for save in saves {
+            // SAFETY: UI-thread calls on a live deferred download.
+            unsafe {
+                let _ = save.args.SetCancel(true);
+                let _ = save.deferral.Complete();
+            }
         }
         for view in views {
             // SAFETY: UI-thread call; the controller is dropped right after.
@@ -631,20 +846,68 @@ fn close_controller(tab: TabId, view: &View) {
 /// Progress is reported at most this often per download.
 const DOWNLOAD_PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
-/// Takes over a download the page started: the engine's own download UI stays hidden, and the
-/// app is told about its progress and state (ADR 0014).
+/// Takes over a download the page started: the engine's own download UI stays hidden. With "ask
+/// where to save" the download waits for the app's `finish_save_as` (ADR 0016); otherwise it
+/// starts at once.
 fn on_download_starting(
+    tab: TabId,
+    args: ICoreWebView2DownloadStartingEventArgs,
+    ctx: &Context,
+) -> Result<()> {
+    // SAFETY: UI-thread calls on the event's arguments inside the event handler. No state
+    // borrow is held across them (ADR 0003).
+    unsafe {
+        args.SetHandled(true)?;
+        if !ctx.shared.borrow().ask_where_to_save {
+            return start_download(tab, &args, ctx);
+        }
+        let path = take_string(|p| args.ResultFilePath(p))?;
+        let deferral = args.GetDeferral()?;
+        let id = {
+            let mut shared = ctx.shared.borrow_mut();
+            shared.next_save += 1;
+            let id = shared.next_save;
+            shared.saves.insert(
+                id,
+                PendingSave {
+                    tab,
+                    args,
+                    deferral,
+                },
+            );
+            id
+        };
+        ctx.sink.push(EngineEvent::SaveAsRequested {
+            tab,
+            request: SaveRequest(id),
+            path,
+        });
+    }
+    Ok(())
+}
+
+/// Reports a download to the app and follows its progress and state (ADR 0014). A file type
+/// that can run code is saved under a temporary name until the user keeps it (ADR 0016).
+fn start_download(
     tab: TabId,
     args: &ICoreWebView2DownloadStartingEventArgs,
     ctx: &Context,
 ) -> Result<()> {
-    // SAFETY: UI-thread calls on the event's arguments and their download operation, inside the
-    // event handler. No state borrow is held across them (ADR 0003).
+    // SAFETY: UI-thread calls on the event's arguments and their download operation, while the
+    // event (or its deferral) is live. No state borrow is held across them (ADR 0003).
     unsafe {
-        args.SetHandled(true)?;
         let op = args.DownloadOperation()?;
         let url = take_string(|p| op.Uri(p))?;
-        let path = take_string(|p| op.ResultFilePath(p))?;
+        let mut path = take_string(|p| args.ResultFilePath(p))?;
+        let mut keep_as = None;
+        if is_dangerous(file_name(&path)) {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() as u64);
+            let temporary = unconfirmed_path(&path, seed);
+            args.SetResultFilePath(&HSTRING::from(temporary.as_str()))?;
+            keep_as = Some(std::mem::replace(&mut path, temporary));
+        }
         let mime = take_string(|p| op.MimeType(p))?;
         let mut total = 0i64;
         op.TotalBytesToReceive(&mut total)?;
@@ -731,6 +994,7 @@ fn on_download_starting(
             id,
             url,
             path,
+            keep_as,
             mime,
             total: u64::try_from(total).ok().filter(|&t| t > 0),
         });
@@ -808,6 +1072,7 @@ unsafe fn take_string(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> Result<Stri
 #[derive(Clone, Debug, Default)]
 struct ProfileSettings {
     color_scheme: Theme,
+    tracking_prevention: TrackingPrevention,
     /// `None` until the app sets it: the engine's default (the Windows Downloads folder).
     download_folder: Option<PathBuf>,
 }
@@ -827,6 +1092,139 @@ fn apply_profile(webview: &ICoreWebView2, settings: &ProfileSettings) -> Result<
         if let Some(folder) = &settings.download_folder {
             profile.SetDefaultDownloadFolderPath(&HSTRING::from(folder.as_path()))?;
         }
+        // Needs `ICoreWebView2Profile3`; older runtimes keep the engine's default (balanced).
+        match profile.cast::<ICoreWebView2Profile3>() {
+            Ok(profile3) => profile3.SetPreferredTrackingPreventionLevel(
+                match settings.tracking_prevention {
+                    TrackingPrevention::Off => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+                    TrackingPrevention::Basic => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+                    TrackingPrevention::Balanced => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+                    TrackingPrevention::Strict => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+                },
+            )?,
+            Err(e) => tracing::warn!(error = %e, "no tracking prevention level (runtime too old)"),
+        }
+    }
+    Ok(())
+}
+
+fn permission_kind(kind: COREWEBVIEW2_PERMISSION_KIND) -> Option<PermissionKind> {
+    Some(match kind {
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA => PermissionKind::Camera,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => PermissionKind::Microphone,
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => PermissionKind::Location,
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => PermissionKind::Notifications,
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => PermissionKind::ClipboardRead,
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => {
+            PermissionKind::MultipleDownloads
+        }
+        COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS => PermissionKind::Sensors,
+        COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE => PermissionKind::FileEditing,
+        COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS => PermissionKind::LocalFonts,
+        COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES => PermissionKind::Midi,
+        COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT => PermissionKind::WindowManagement,
+        COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => PermissionKind::Autoplay,
+        _ => return None,
+    })
+}
+
+fn engine_permission_kind(kind: PermissionKind) -> COREWEBVIEW2_PERMISSION_KIND {
+    match kind {
+        PermissionKind::Camera => COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        PermissionKind::Microphone => COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        PermissionKind::Location => COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+        PermissionKind::Notifications => COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+        PermissionKind::ClipboardRead => COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+        PermissionKind::MultipleDownloads => {
+            COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS
+        }
+        PermissionKind::Sensors => COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+        PermissionKind::FileEditing => COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+        PermissionKind::LocalFonts => COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+        PermissionKind::Midi => COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+        PermissionKind::WindowManagement => COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
+        PermissionKind::Autoplay => COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+    }
+}
+
+/// Sets a site's permission in the shared profile. Needs `ICoreWebView2Profile4`.
+fn set_profile_permission(
+    webview: &ICoreWebView2,
+    origin: &str,
+    kind: PermissionKind,
+    state: Option<PermissionState>,
+) -> Result<()> {
+    let state = match state {
+        Some(PermissionState::Allow) => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        Some(PermissionState::Block) => COREWEBVIEW2_PERMISSION_STATE_DENY,
+        None => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+    };
+    let done = SetPermissionStateCompletedHandler::create(Box::new(|result| {
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "the profile refused a site permission");
+        }
+        Ok(())
+    }));
+    // SAFETY: UI-thread calls on a live webview and its profile; the string outlives the call.
+    unsafe {
+        let profile = webview
+            .cast::<ICoreWebView2_13>()?
+            .Profile()?
+            .cast::<ICoreWebView2Profile4>()?;
+        profile.SetPermissionState(
+            engine_permission_kind(kind),
+            &HSTRING::from(origin),
+            state,
+            &done,
+        )
+    }
+}
+
+/// Holds a page's permission request for the app to answer (ADR 0015). Kinds Drift doesn't
+/// know, and requests from addresses without an origin, are denied at once.
+fn on_permission_requested(
+    tab: TabId,
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    ctx: &Context,
+) -> Result<()> {
+    // SAFETY: UI-thread calls on the event's arguments inside the event handler; no state
+    // borrow is held across them (ADR 0003).
+    unsafe {
+        let uri = take_string(|p| args.Uri(p))?;
+        let mut raw = COREWEBVIEW2_PERMISSION_KIND::default();
+        args.PermissionKind(&mut raw)?;
+        let (Some(kind), Some(origin)) = (permission_kind(raw), origin_of(&uri)) else {
+            tracing::debug!(
+                ?tab,
+                kind = raw.0,
+                "denied a permission Drift doesn't ask for"
+            );
+            if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                args3.SetSavesInProfile(false)?;
+            }
+            return args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+        };
+        let deferral = args.GetDeferral()?;
+        let id = {
+            let mut shared = ctx.shared.borrow_mut();
+            shared.next_permission += 1;
+            let id = shared.next_permission;
+            shared.permissions.insert(
+                id,
+                PendingPermission {
+                    tab,
+                    args,
+                    deferral,
+                },
+            );
+            id
+        };
+        ctx.sink.push(EngineEvent::PermissionRequested {
+            tab,
+            request: PermissionRequest(id),
+            origin,
+            kind,
+        });
     }
     Ok(())
 }
@@ -857,11 +1255,31 @@ fn attach(
                 )?;
             }
         }
-        let profile = ctx.shared.borrow().profile.clone();
+        let (profile, queued) = {
+            let mut shared = ctx.shared.borrow_mut();
+            (
+                shared.profile.clone(),
+                std::mem::take(&mut shared.queued_permissions),
+            )
+        };
         if let Err(e) = apply_profile(&webview, &profile) {
             tracing::warn!(?tab, error = %e, "couldn't apply the profile settings");
         }
+        for (origin, kind, state) in queued {
+            if let Err(e) = set_profile_permission(&webview, &origin, kind, state) {
+                tracing::warn!(error = %e, "couldn't set a site permission in the profile");
+            }
+        }
         let mut token = 0i64;
+
+        let c = ctx.clone();
+        webview.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| match args {
+                Some(args) => on_permission_requested(tab, args, &c),
+                None => Ok(()),
+            })),
+            &mut token,
+        )?;
 
         let s = sink.clone();
         webview.add_HistoryChanged(
@@ -887,7 +1305,7 @@ fn attach(
                 let c = ctx.clone();
                 webview4.add_DownloadStarting(
                     &DownloadStartingEventHandler::create(Box::new(move |_, args| match args {
-                        Some(args) => on_download_starting(tab, &args, &c),
+                        Some(args) => on_download_starting(tab, args, &c),
                         None => Ok(()),
                     })),
                     &mut token,

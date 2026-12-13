@@ -14,6 +14,7 @@ pub mod new_tab_page;
 pub mod performance_page;
 pub mod renderer;
 pub mod settings_page;
+pub mod site_popup;
 pub mod suggestion_popup;
 pub mod tab_strip;
 pub mod theme;

@@ -24,7 +24,11 @@ impl App {
                 settings_page::settings_json(&self.settings, &folder)
             }
             SettingsPost::Rejected => settings_page::rejected_json().to_owned(),
+            SettingsPost::Cleared { ok } => settings_page::cleared_json(ok).to_owned(),
         };
+        if post == SettingsPost::Current {
+            self.post_permissions(tab);
+        }
         // The engine checks the tab still shows the settings page.
         match self.browser.post_json(tab, SETTINGS_URL, &json) {
             Ok(true) => {}
@@ -74,6 +78,9 @@ impl App {
             new.show_bookmark_bar != old.show_bookmark_bar,
             new.download_folder != old.download_folder,
         );
+        let ask = (new.ask_where_to_save != old.ask_where_to_save).then_some(new.ask_where_to_save);
+        let tracking =
+            (new.tracking_prevention != old.tracking_prevention).then_some(new.tracking_prevention);
         if new.resource_preferences != old.resource_preferences {
             let prefs = new.resource_preferences.clone();
             info!(
@@ -99,6 +106,14 @@ impl App {
                 html: new_tab_page::render(engine.template()),
             });
             self.browser.set_search(engine);
+        }
+        if let Some(level) = tracking {
+            info!(?level, "tracking prevention changed");
+            self.browser.set_tracking_prevention(level);
+        }
+        if let Some(ask) = ask {
+            info!(ask, "ask where to save changed");
+            self.browser.set_ask_where_to_save(ask);
         }
         if folder && let Some(folder) = download_folder(&self.settings) {
             info!("download folder changed");

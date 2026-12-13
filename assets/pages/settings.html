@@ -79,6 +79,19 @@
   .icon { width: 28px; padding: 0; display: flex; align-items: center; justify-content: center; color: var(--text2); }
   .icon svg { width: 12px; height: 12px; }
   .add { display: flex; gap: 8px; margin-top: 8px; }
+  #permission-sites .block + .block { border-top: 1px solid var(--line); }
+  #no-permissions[hidden] { display: none; }
+  .site-head { display: flex; align-items: center; gap: 8px; }
+  .site-head .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .perm { display: flex; align-items: center; gap: 16px; height: 40px; padding-left: 12px; }
+  .perm span { flex: 1; }
+  .perm select { min-width: 110px; }
+  .kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 16px; margin: 12px 0; }
+  .kinds label { display: flex; align-items: center; gap: 8px; }
+  .kinds input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  .clear-actions { display: flex; align-items: center; gap: 12px; }
+  .clear-actions select { min-width: 140px; }
+  .clear-actions .grow { flex: 1; }
   .folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .block { padding: 12px 0; }
   .block + .row, .row + .block { border-top: 1px solid var(--line); }
@@ -154,6 +167,57 @@
             <div class="hint folder" id="downloadFolder"></div></div>
           <button type="button" id="reset-folder" hidden>Use Downloads</button>
           <button type="button" class="primary" id="choose-folder">Change…</button>
+        </div>
+        <div class="row">
+          <div class="text"><label class="label" for="askWhereToSave">Ask where to save each file</label>
+            <div class="hint">Each download opens the Save dialog first.</div></div>
+          <input type="checkbox" class="switch" id="askWhereToSave">
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-permissions" id="permissions">
+      <h2 id="h-permissions">Site permissions</h2>
+      <div class="card">
+        <div class="row" id="no-permissions"><div class="hint">Sites you allow or block show up here. Sites without an answer ask first.</div></div>
+        <div id="permission-sites"></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-privacy">
+      <h2 id="h-privacy">Privacy</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><label class="label" for="trackingPrevention">Tracking prevention</label>
+            <div class="hint" id="tracking-hint"></div></div>
+          <select id="trackingPrevention">
+            <option value="off">Off</option>
+            <option value="basic">Basic</option>
+            <option value="balanced">Balanced</option>
+            <option value="strict">Strict</option>
+          </select>
+        </div>
+        <div class="block" role="group" aria-labelledby="clear-label">
+          <div class="label" id="clear-label">Clear browsing data</div>
+          <div class="hint">Saved passwords, bookmarks, settings and site permissions stay.</div>
+          <div class="kinds">
+            <label><input type="checkbox" id="clear-history" checked> Browsing history</label>
+            <label><input type="checkbox" id="clear-cookies" checked> Cookies and site data</label>
+            <label><input type="checkbox" id="clear-cache" checked> Cached images and files</label>
+            <label><input type="checkbox" id="clear-downloads"> Downloads list (files stay)</label>
+          </div>
+          <div class="clear-actions">
+            <label for="clear-range">Time range</label>
+            <select id="clear-range">
+              <option value="hour">Last hour</option>
+              <option value="day">Last 24 hours</option>
+              <option value="week">Last 7 days</option>
+              <option value="month">Last 4 weeks</option>
+              <option value="all">All time</option>
+            </select>
+            <span class="grow"></span>
+            <button type="button" class="primary" id="clear-data">Clear data</button>
+          </div>
         </div>
       </div>
     </section>
@@ -239,10 +303,12 @@
     for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === s.mode;
     for (const b of $('theme').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.value === s.theme));
     $('searchEngine').value = s.searchEngine;
+    $('trackingPrevention').value = s.trackingPrevention;
+    $('tracking-hint').textContent = TRACKING_HINTS[s.trackingPrevention] || '';
     $('downloadFolder').textContent = s.downloadFolder || 'The Windows Downloads folder';
     $('downloadFolder').title = s.downloadFolder;
     $('reset-folder').hidden = !s.customDownloadFolder;
-    for (const id of ['showBookmarkBar', 'automaticTabSuspension', 'protectPinnedTabs', 'protectAudioTabs']) $(id).checked = s[id];
+    for (const id of ['showBookmarkBar', 'askWhereToSave', 'automaticTabSuspension', 'protectPinnedTabs', 'protectAudioTabs']) $(id).checked = s[id];
     for (const el of document.querySelectorAll('[data-needs-sleep]')) {
       el.classList.toggle('disabled', !s.automaticTabSuspension);
       for (const input of el.querySelectorAll('input, button')) input.disabled = !s.automaticTabSuspension;
@@ -266,14 +332,82 @@
     }
   }
 
+  // Site permissions (ADR 0015). Changes are posted without a timeout: Drift answers with the
+  // new list only when something changed.
+  const STATES = [['allow', 'Allow'], ['block', 'Block'], ['ask', 'Ask']];
+  const TRACKING_HINTS = {
+    off: 'Sites can track you across the web.',
+    basic: 'Blocks only harmful trackers, such as cryptomining and fingerprinting.',
+    balanced: "Also blocks trackers from sites you haven't visited. Most sites work as expected.",
+    strict: 'Blocks most trackers. Some sites may not work.',
+  };
+  function showPermissions(sites) {
+    $('no-permissions').hidden = sites.length > 0;
+    const blocks = sites.map((site) => {
+      const block = document.createElement('div');
+      block.className = 'block';
+      const head = document.createElement('div');
+      head.className = 'site-head';
+      const name = document.createElement('span');
+      name.className = 'label';
+      name.textContent = site.label;
+      name.title = site.origin;
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.textContent = 'Reset';
+      reset.setAttribute('aria-label', 'Reset permissions for ' + site.label);
+      reset.addEventListener('click', () => webview.postMessage({ type: 'resetPermissions', origin: site.origin }));
+      head.append(name, reset);
+      block.append(head);
+      for (const p of site.permissions) {
+        const row = document.createElement('label');
+        row.className = 'perm';
+        const text = document.createElement('span');
+        text.textContent = p.name;
+        const select = document.createElement('select');
+        for (const [value, label] of STATES) select.add(new Option(label, value, false, value === p.state));
+        select.addEventListener('change', () => webview.postMessage({ type: 'setPermission', origin: site.origin, kind: p.kind, state: select.value }));
+        row.append(text, select);
+        block.append(row);
+      }
+      return block;
+    });
+    $('permission-sites').replaceChildren(...blocks);
+  }
+
   for (const r of document.querySelectorAll('input[name=startup]')) r.addEventListener('change', () => change({ startup: r.value }));
   for (const r of document.querySelectorAll('input[name=mode]')) r.addEventListener('change', () => change({ mode: r.value }));
   for (const b of $('theme').querySelectorAll('button')) b.addEventListener('click', () => change({ theme: b.dataset.value }));
   $('searchEngine').addEventListener('change', (e) => change({ searchEngine: e.target.value }));
+  $('trackingPrevention').addEventListener('change', (e) => change({ trackingPrevention: e.target.value }));
+
+  // Clear browsing data (ADR 0017). Posted without the answer timeout: clearing the cache can
+  // take a while, and Drift answers when it is done.
+  const KINDS = ['history', 'cookies', 'cache', 'downloads'];
+  function updateClearButton() {
+    $('clear-data').disabled = clearing || !KINDS.some((k) => $('clear-' + k).checked);
+  }
+  let clearing = false;
+  for (const k of KINDS) $('clear-' + k).addEventListener('change', updateClearButton);
+  $('clear-data').addEventListener('click', () => {
+    if (!webview) return;
+    const message = { type: 'clearData', range: $('clear-range').value };
+    for (const k of KINDS) message[k] = $('clear-' + k).checked;
+    clearing = true;
+    $('clear-data').textContent = 'Clearing…';
+    updateClearButton();
+    webview.postMessage(message);
+  });
+  function cleared(ok) {
+    clearing = false;
+    $('clear-data').textContent = 'Clear data';
+    updateClearButton();
+    toast(ok ? 'Browsing data cleared.' : "Some browsing data couldn't be cleared.");
+  }
   // The folder picker is Drift's own dialog: no answer comes if it is cancelled, so no timeout.
   $('choose-folder').addEventListener('click', () => { if (webview) webview.postMessage({ type: 'chooseDownloadFolder' }); });
   $('reset-folder').addEventListener('click', () => send({ type: 'resetDownloadFolder' }));
-  for (const id of ['showBookmarkBar', 'automaticTabSuspension', 'protectPinnedTabs', 'protectAudioTabs']) {
+  for (const id of ['showBookmarkBar', 'askWhereToSave', 'automaticTabSuspension', 'protectPinnedTabs', 'protectAudioTabs']) {
     $(id).addEventListener('change', (e) => change({ [id]: e.target.checked }));
   }
   $('add-site').addEventListener('submit', (e) => {
@@ -294,6 +428,8 @@
       if (!m || typeof m !== 'object') return;
       clearTimeout(waiting);
       if (m.type === 'settings') show(m.settings);
+      else if (m.type === 'permissions' && Array.isArray(m.sites)) showPermissions(m.sites);
+      else if (m.type === 'cleared') cleared(m.ok === true);
       else if (m.type === 'rejected') {
         toast("That change couldn't be saved.");
         if (current) show(current);
