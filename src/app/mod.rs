@@ -6,6 +6,7 @@ mod downloads;
 pub mod logging;
 mod message_loop;
 mod omnibox;
+mod permissions;
 mod user_settings;
 
 use std::{
@@ -33,7 +34,7 @@ use crate::{
         shortcuts,
     },
     engine::{
-        Engine, EngineError, EventSink,
+        Engine, EngineError, EventSink, SaveRequest,
         webview2::{self, VirtualHost, WebView2Engine},
     },
     models::{
@@ -72,6 +73,7 @@ use crate::{
         performance_page::{self, PageLoad, ReportInput},
         renderer::{BarView, ChromeRenderer, ChromeState, Progress, TabView, ToolbarState},
         settings_page,
+        site_popup::SitePopup,
         suggestion_popup::SuggestionPopup,
         theme,
     },
@@ -155,6 +157,11 @@ pub enum WindowAction {
     ToggleFullscreen,
     /// The folder picker for downloads, starting in this folder.
     PickDownloadFolder(Option<std::path::PathBuf>),
+    /// The Save dialog for a download waiting for its path (ADR 0016).
+    SaveAs {
+        request: SaveRequest,
+        suggested: std::path::PathBuf,
+    },
 }
 
 pub struct App {
@@ -203,6 +210,10 @@ pub struct App {
     popup: SuggestionPopup,
     /// Under the toolbar's downloads button (ADR 0014).
     flyout: DownloadsFlyout,
+    /// Under the address pill: permission prompts and the site's info (ADR 0015).
+    site_popup: SitePopup,
+    /// The tab whose site info is open (the lock was clicked).
+    site_info: Option<TabId>,
     omnibox: omnibox::Omnibox,
     last_session: Session,
     started: Instant,
@@ -368,6 +379,8 @@ impl App {
             started,
         );
         browser.set_color_scheme(user_settings.theme);
+        browser.set_ask_where_to_save(user_settings.ask_where_to_save);
+        browser.set_tracking_prevention(user_settings.tracking_prevention);
         if let Some(folder) = download_folder(&user_settings) {
             browser.set_download_folder(&folder);
         }
@@ -394,6 +407,11 @@ impl App {
             hwnd,
             windows::core::w!("DriftDownloads"),
             Some(message_loop::flyout_proc),
+        )?)?;
+        let site_popup = SitePopup::new(platform::window::create_popup(
+            hwnd,
+            windows::core::w!("DriftSitePopup"),
+            Some(message_loop::site_popup_proc),
         )?)?;
         step("address bar");
         let mut app = Self {
@@ -427,6 +445,8 @@ impl App {
             services,
             popup,
             flyout,
+            site_popup,
+            site_info: None,
             omnibox: omnibox::Omnibox::default(),
             last_session,
             started,
@@ -488,6 +508,7 @@ impl App {
             }
         }
         self.save_session();
+        self.sync_site_popup();
         // A performance page that just became active or finished loading gets the latest
         // reading right away instead of at the next one.
         self.feed_performance_page(false);
@@ -587,6 +608,11 @@ impl App {
             Effect::DownloadChanged(id) => self.on_download_changed(id),
             Effect::ShowDownloads { toggle } => self.show_downloads(toggle),
             Effect::OpenFile { path, show } => self.open_file(&path, show),
+            Effect::ChooseSavePath { request, path } => self.queue(WindowAction::SaveAs {
+                request,
+                suggested: path.into(),
+            }),
+            Effect::SitePermissionsChanged => self.on_site_permissions_changed(),
             Effect::OpenMenu => {
                 if self.fullscreen.is_none() {
                     let menu = self.chrome_layout().toolbar.menu;
@@ -650,12 +676,24 @@ impl App {
                     self.browser.set_zoom_levels(levels);
                     self.apply_effects();
                 }
+                Reply::Permissions(stored) => {
+                    self.browser.set_site_permissions(stored);
+                    self.apply_effects();
+                }
                 Reply::SiteIcons { to, icons } => {
                     let json = bookmarks_page::icons_json(to.request, &icons);
                     self.post_bookmarks_json(to.tab, &json);
                 }
                 Reply::Downloads { to, rows } => self.on_downloads_list(to.tab, rows),
                 Reply::DownloadFile { path, show } => self.open_file(&path, show),
+                Reply::DownloadKept { key, path } => {
+                    self.browser.on_download_kept(key, path);
+                    self.apply_effects();
+                }
+                Reply::DownloadsCleared(ids) => {
+                    self.browser.on_downloads_cleared(&ids);
+                    self.apply_effects();
+                }
             }
         }
     }
@@ -749,6 +787,7 @@ impl App {
             resting: self.browser.resting_tabs(),
             star: self.browser.active_bookmarked().is_some(),
             zoom: self.browser.active_zoom().is_some(),
+            site: !self.editing && self.active_origin().is_some(),
             downloads: !self.browser.downloads().is_empty(),
             bar: self.bar_input(),
         })
@@ -758,6 +797,7 @@ impl App {
     pub fn layout(&mut self) {
         self.close_suggestions();
         self.chrome.resize();
+        self.sync_site_popup();
         let chrome = self.chrome_layout();
         self.strip_scroll = chrome.strip.first;
         let dpi = self.dpi();
@@ -788,6 +828,7 @@ impl App {
     pub fn on_moved(&mut self) {
         self.browser.parent_window_moved();
         self.close_suggestions();
+        self.sync_site_popup();
     }
 
     pub fn on_activate(&mut self, active: bool) {
@@ -799,6 +840,7 @@ impl App {
             self.window_active = active;
             self.invalidate_chrome();
         }
+        self.sync_site_popup();
     }
 
     /// `WM_SETTINGCHANGE`: follow the Windows light/dark setting (if the theme is "system").
@@ -1021,6 +1063,10 @@ impl App {
         if hit != Some(ChromeHit::Downloads) {
             self.hide_downloads();
         }
+        // The lock itself toggles the site's info on release.
+        if hit != Some(ChromeHit::Site) {
+            self.close_site_info();
+        }
         match hit {
             // Tabs activate on press, like every other browser, and may then be dragged.
             Some(ChromeHit::Tab(id)) => {
@@ -1129,6 +1175,7 @@ impl App {
             ChromeHit::Forward => active.is_some_and(|t| t.can_go_forward),
             ChromeHit::Star => self.browser.active_bookmarked().is_some(),
             ChromeHit::Zoom => self.browser.active_zoom().is_some(),
+            ChromeHit::Site => !self.editing && self.active_origin().is_some(),
             ChromeHit::Downloads => !self.browser.downloads().is_empty(),
             _ => true,
         }
@@ -1149,6 +1196,10 @@ impl App {
             ChromeHit::Menu => Command::OpenMenu,
             ChromeHit::Star => Command::ToggleBookmark,
             ChromeHit::Zoom => Command::ZoomReset,
+            ChromeHit::Site => {
+                self.toggle_site_info();
+                return;
+            }
             ChromeHit::Downloads => Command::ToggleDownloads,
             ChromeHit::Address => {
                 self.start_editing();
@@ -1171,6 +1222,7 @@ impl App {
             ChromeHit::Back,
             ChromeHit::Forward,
             ChromeHit::Reload,
+            ChromeHit::Site,
             ChromeHit::Address,
             ChromeHit::Zoom,
             ChromeHit::Star,

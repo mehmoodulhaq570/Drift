@@ -35,6 +35,37 @@ impl Theme {
     }
 }
 
+/// How strictly the engine blocks trackers (ADR 0017). Balanced is the engine's own default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackingPrevention {
+    Off,
+    /// Only known harmful trackers (cryptomining, fingerprinting).
+    Basic,
+    /// Also trackers from sites you haven't visited. The default.
+    #[default]
+    Balanced,
+    /// Most trackers; some sites may not work.
+    Strict,
+}
+
+/// What "Clear browsing data" removes (ADR 0017).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClearData {
+    pub history: bool,
+    /// Cookies and other site data (storage, service workers).
+    pub cookies: bool,
+    pub cache: bool,
+    /// The downloads list (files stay).
+    pub downloads: bool,
+}
+
+impl ClearData {
+    pub fn is_empty(self) -> bool {
+        !(self.history || self.cookies || self.cache || self.downloads)
+    }
+}
+
 /// The search engine for the address bar and the new-tab page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

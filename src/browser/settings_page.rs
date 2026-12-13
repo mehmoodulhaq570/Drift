@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use crate::{
-    models::{ResourceMode, SearchProvider, Startup, Theme},
+    models::{
+        ClearData, PermissionKind, PermissionState, ResourceMode, SearchProvider, Startup, Theme,
+        TrackingPrevention, origin_of,
+    },
     storage::settings::Settings,
 };
 
@@ -24,6 +27,47 @@ pub enum PageRequest {
     /// "Change…" next to the download folder: Drift asks for a folder itself, so the page never
     /// names a path.
     ChooseDownloadFolder,
+    /// A site's permission from the "Site permissions" list; `None` = ask.
+    SetPermission {
+        origin: String,
+        kind: PermissionKind,
+        state: Option<PermissionState>,
+    },
+    /// "Reset" next to a site in that list.
+    ResetPermissions {
+        origin: String,
+    },
+    /// "Clear data" in "Clear browsing data" (ADR 0017).
+    ClearData {
+        what: ClearData,
+        range: ClearRange,
+    },
+}
+
+/// "Time range" in "Clear browsing data".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClearRange {
+    Hour,
+    Day,
+    Week,
+    Month,
+    All,
+}
+
+impl ClearRange {
+    /// The start of the range, in Unix milliseconds; 0 for all time.
+    pub fn since(self, now: i64) -> i64 {
+        const HOUR: i64 = 60 * 60 * 1000;
+        let span = match self {
+            Self::Hour => HOUR,
+            Self::Day => 24 * HOUR,
+            Self::Week => 7 * 24 * HOUR,
+            Self::Month => 30 * 24 * HOUR,
+            Self::All => return 0,
+        };
+        (now - span).max(0)
+    }
 }
 
 /// Settings to change; `None` keeps the current value.
@@ -34,6 +78,8 @@ pub struct Changes {
     pub theme: Option<Theme>,
     pub search_engine: Option<SearchProvider>,
     pub show_bookmark_bar: Option<bool>,
+    pub ask_where_to_save: Option<bool>,
+    pub tracking_prevention: Option<TrackingPrevention>,
     pub mode: Option<ResourceMode>,
     pub automatic_tab_suspension: Option<bool>,
     pub protect_pinned_tabs: Option<bool>,
@@ -54,6 +100,8 @@ impl Changes {
         s.theme = self.theme.unwrap_or(s.theme);
         s.search_engine = self.search_engine.unwrap_or(s.search_engine);
         s.show_bookmark_bar = self.show_bookmark_bar.unwrap_or(s.show_bookmark_bar);
+        s.ask_where_to_save = self.ask_where_to_save.unwrap_or(s.ask_where_to_save);
+        s.tracking_prevention = self.tracking_prevention.unwrap_or(s.tracking_prevention);
         r.mode = self.mode.unwrap_or(r.mode);
         r.automatic_tab_suspension = self
             .automatic_tab_suspension
@@ -75,9 +123,33 @@ impl Changes {
 enum Message {
     // A struct variant, so that unknown fields are refused here too.
     Get {},
-    Change { changes: Changes },
+    Change {
+        changes: Changes,
+    },
     ChooseDownloadFolder {},
     ResetDownloadFolder {},
+    #[serde(rename_all = "camelCase")]
+    SetPermission {
+        origin: String,
+        kind: String,
+        state: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ResetPermissions {
+        origin: String,
+    },
+    ClearData {
+        range: ClearRange,
+        history: bool,
+        cookies: bool,
+        cache: bool,
+        downloads: bool,
+    },
+}
+
+/// `origin` if it is one, written the way Drift stores it.
+fn checked_origin(origin: String) -> Option<String> {
+    (origin_of(&origin).as_deref() == Some(origin.as_str())).then_some(origin)
 }
 
 /// The request in a page message, or `None` for anything malformed or too large.
@@ -89,6 +161,36 @@ pub fn parse(json: &str) -> Option<PageRequest> {
             download_folder: Some(None),
             ..Changes::default()
         })),
+        Message::SetPermission {
+            origin,
+            kind,
+            state,
+        } => Some(PageRequest::SetPermission {
+            origin: checked_origin(origin)?,
+            kind: PermissionKind::from_key(&kind)?,
+            state: match state.as_str() {
+                "ask" => None,
+                other => Some(PermissionState::from_key(other)?),
+            },
+        }),
+        Message::ResetPermissions { origin } => Some(PageRequest::ResetPermissions {
+            origin: checked_origin(origin)?,
+        }),
+        Message::ClearData {
+            range,
+            history,
+            cookies,
+            cache,
+            downloads,
+        } => {
+            let what = ClearData {
+                history,
+                cookies,
+                cache,
+                downloads,
+            };
+            (!what.is_empty()).then_some(PageRequest::ClearData { what, range })
+        }
         Message::Change { mut changes } => {
             if let Some(sites) = changes.never_sleep_sites.take() {
                 changes.never_sleep_sites = Some(clean_sites(sites)?);
@@ -116,6 +218,39 @@ fn clean_sites(sites: Vec<String>) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_data_needs_a_known_range_and_something_to_clear() {
+        assert_eq!(
+            parse(
+                r#"{"type":"clearData","range":"week","history":true,"cookies":false,"cache":false,"downloads":false}"#
+            ),
+            Some(PageRequest::ClearData {
+                what: ClearData {
+                    history: true,
+                    ..ClearData::default()
+                },
+                range: ClearRange::Week
+            })
+        );
+        for json in [
+            r#"{"type":"clearData","range":"all","history":false,"cookies":false,"cache":false,"downloads":false}"#,
+            r#"{"type":"clearData","range":"year","history":true,"cookies":false,"cache":false,"downloads":false}"#,
+            r#"{"type":"clearData","range":"all","history":true}"#,
+        ] {
+            assert_eq!(parse(json), None, "{json}");
+        }
+        assert_eq!(ClearRange::All.since(5_000_000), 0);
+        assert_eq!(ClearRange::Hour.since(5_000_000), 5_000_000 - 3_600_000);
+        assert_eq!(ClearRange::Month.since(1_000), 0);
+        assert_eq!(
+            parse(r#"{"type":"change","changes":{"trackingPrevention":"strict"}}"#),
+            Some(PageRequest::Change(Changes {
+                tracking_prevention: Some(TrackingPrevention::Strict),
+                ..Changes::default()
+            }))
+        );
+    }
 
     #[test]
     fn reads_requests() {
@@ -180,6 +315,34 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(reset.applied_to(&custom).download_folder, None);
+    }
+
+    #[test]
+    fn permission_changes_name_a_real_origin_kind_and_state() {
+        assert_eq!(
+            parse(
+                r#"{"type":"setPermission","origin":"https://a.test","kind":"camera","state":"ask"}"#
+            ),
+            Some(PageRequest::SetPermission {
+                origin: "https://a.test".into(),
+                kind: PermissionKind::Camera,
+                state: None,
+            })
+        );
+        assert_eq!(
+            parse(r#"{"type":"resetPermissions","origin":"http://a.test:8080"}"#),
+            Some(PageRequest::ResetPermissions {
+                origin: "http://a.test:8080".into()
+            })
+        );
+        for json in [
+            r#"{"type":"setPermission","origin":"https://A.test/x","kind":"camera","state":"allow"}"#,
+            r#"{"type":"setPermission","origin":"https://a.test","kind":"teleport","state":"allow"}"#,
+            r#"{"type":"setPermission","origin":"https://a.test","kind":"camera","state":"maybe"}"#,
+            r#"{"type":"resetPermissions","origin":"file:///C:/"}"#,
+        ] {
+            assert_eq!(parse(json), None, "{json}");
+        }
     }
 
     #[test]

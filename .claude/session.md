@@ -32,11 +32,28 @@
   error page; the address goes back. Real app: test_downloads.py 17/17, 1 GB pause/resume 8/8 with a
   byte check. Test profile's `download_folder` points at scratchpad `dl`: never the real Downloads.
 
+- Site permissions done (2026-12-13, not committed, ADR 0015): engine holds `PermissionRequested` with a
+  deferral; native prompt under the site chip (`ui/site_popup.rs`, one popup window for prompt and site
+  info); answers per origin in `site_permissions` (migration 0006) and in the WebView2 profile; lock click
+  opens the site info; "Site permissions" on drift://settings. Fixes the blocked second download.
+  Real app: scratchpad `test_permissions.py first` 14/14 (after fixing a test-setup path) and `after` 11/11
+  (restart). Not checked: camera+mic sharing one prompt (no camera here).
+
+- Download extras done (2026-12-13, not committed, ADR 0016): `ask_where_to_save` setting (engine defers
+  `DownloadStarting`, `WindowAction::SaveAs` runs `shell::save_file`, `finish_save_as`); dangerous types
+  saved as `Unconfirmed NNNNNN.download` with `keep_as` (migration 0007), Keep/Discard in flyout and page
+  (worker renames/deletes), leftovers deleted at startup. Real app: `test_dl_extras.py danger` 10/10,
+  `ask` 5/5.
+
+- Privacy done (2026-12-13, not committed, ADR 0017): Privacy section on drift://settings. Clear browsing
+  data (history/cookies+site data/cache/downloads list, time range) = `Job::ClearHistory`,
+  `Job::ClearDownloads` (reply `DownloadsCleared`) + `Engine::clear_browsing_data` →
+  `BrowsingDataCleared` → `SettingsPost::Cleared`. `tracking_prevention` setting → Profile3. Real app:
+  `test_privacy.py seed` then `clear` (separate launches) 12/12.
+
 ## Next: start here
-Permissions next, then privacy/InPrivate.
-Permissions must handle MULTIPLE_AUTOMATIC_DOWNLOADS: without a prompt, Chromium blocks a page's second
-script-started download until it reloads.
-Clear browsing data belongs with privacy (a section on the settings page).
+Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅. Left: InPrivate, which needs
+its own plan first (second window, non-persistent profile). Nothing of this plan is committed yet.
 
 Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.
@@ -53,6 +70,11 @@ sync, keyboard focus on bar items, icons in bar folder menus.
 - Bar shown by default. Right-click delete only for pages, not folders (no undo yet).
 
 ## Testing tip
+- Test profile `settings.toml`: TOML single-quoted strings don't unescape, so write paths with single
+  backslashes there (`'C:\x\pdl'` broke every download with a file error).
+- Site popup clicks: post WM_LBUTTONUP to the `DriftSitePopup` window at client DIPs × DPI scale.
+- Save dialog: the name box is the visible `Edit` with control id 1001. WM_SETTEXT is ignored; select all
+  (EM_SETSEL) and send WM_CHAR per character, then BM_CLICK the `Button` with id 1.
 - Real-app checks use a separate profile: set `LOCALAPPDATA` to a scratch folder before starting
   `drift.exe`, and capture with PrintWindow (make the capturing process DPI-aware). Don't inject keys:
   they go to whatever window is in front.

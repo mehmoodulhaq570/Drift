@@ -638,6 +638,12 @@ impl Ctx<'_> {
         let chip = RectF::new(pill.x + 6.0, mid - CHIP_HEIGHT / 2.0, chip_w, CHIP_HEIGHT);
         f.fill_rounded(chip, CHIP_HEIGHT / 2.0, p.chip);
         let icon_rect = RectF::new(chip.x + 8.0, mid - CHIP_ICON / 2.0, CHIP_ICON, CHIP_ICON);
+        if layout.site {
+            self.button_bg(t.site, ChromeHit::Site, t.site.height / 2.0);
+            if self.state.key_focus == Some(ChromeHit::Site) {
+                f.stroke_rounded(t.site.inset(-1.0), t.site.height / 2.0 + 1.0, 2.0, p.accent);
+            }
+        }
         if let Some((icon, color)) = security_icon {
             icons::draw(f, icon, icon_rect, color);
         }

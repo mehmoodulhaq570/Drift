@@ -1,5 +1,5 @@
-//! Windows shell: the Downloads folder, choosing a folder, opening a file, and showing it in
-//! File Explorer.
+//! Windows shell: the Downloads folder, choosing a folder or where to save a file, opening a
+//! file, and showing it in File Explorer.
 //! Opening and showing run on a short-lived thread: the shell can take a while (it may start
 //! Explorer or the file's app), and the UI thread must not wait (CLAUDE.md).
 
@@ -15,8 +15,9 @@ use windows::{
         },
         UI::{
             Shell::{
-                FOLDERID_Downloads, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
-                IFileOpenDialog, ILCreateFromPathW, ILFree, IShellItem, KNOWN_FOLDER_FLAG,
+                FOLDERID_Downloads, FOS_FORCEFILESYSTEM, FOS_NOREADONLYRETURN, FOS_OVERWRITEPROMPT,
+                FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
+                ILCreateFromPathW, ILFree, IShellItem, KNOWN_FOLDER_FLAG,
                 SHCreateItemFromParsingName, SHGetKnownFolderPath, SHOpenFolderAndSelectItems,
                 SIGDN_FILESYSPATH, ShellExecuteW,
             },
@@ -56,6 +57,47 @@ pub fn pick_folder(owner: HWND, start: Option<&Path>) -> Option<PathBuf> {
             if let Ok(item) = item {
                 let _ = dialog.SetFolder(&item);
             }
+        }
+        // Cancelling is an error result too.
+        dialog.Show(Some(owner)).ok()?;
+        let raw = dialog
+            .GetResult()
+            .ok()?
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .ok()?;
+        let path = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        path.map(PathBuf::from)
+    }
+}
+
+/// Asks where to save a download (the Windows Save dialog, modal, owned by `owner`), starting
+/// with `suggested`'s folder and name. `None` if cancelled. Runs a modal loop: call it with no
+/// app state borrowed.
+pub fn save_file(owner: HWND, suggested: &Path) -> Option<PathBuf> {
+    // SAFETY: COM is initialized on the UI thread; the dialog and items are COM objects released
+    // on drop; the strings outlive the calls; the result string is CoTaskMem-allocated and freed
+    // after copying.
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_NOREADONLYRETURN)
+            .ok()?;
+        if let Some(folder) = suggested.parent() {
+            let item: windows::core::Result<IShellItem> =
+                SHCreateItemFromParsingName(&HSTRING::from(folder), None);
+            if let Ok(item) = item {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        if let Some(name) = suggested.file_name() {
+            let _ = dialog.SetFileName(&HSTRING::from(name));
+        }
+        // A name typed without an extension keeps the download's.
+        if let Some(ext) = suggested.extension() {
+            let _ = dialog.SetDefaultExtension(&HSTRING::from(ext));
         }
         // Cancelling is an error result too.
         dialog.Show(Some(owner)).ok()?;

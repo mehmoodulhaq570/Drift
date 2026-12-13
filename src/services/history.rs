@@ -396,6 +396,30 @@ pub fn expire(conn: &mut Connection, now: i64) -> rusqlite::Result<usize> {
     Ok(removed)
 }
 
+/// "Clear browsing data" (ADR 0017): removes the visits since `since` (Unix ms; 0 for all), the
+/// pages left without visits, and the site icons stored since then, except bookmarked sites'.
+pub fn clear_since(conn: &mut Connection, since: i64) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let urls = {
+        let mut stmt = tx.prepare("DELETE FROM visits WHERE visit_time >= ?1 RETURNING url_id")?;
+        stmt.query_map([since], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let removed = urls.len();
+    refresh_urls(&tx, urls)?;
+    let keep = super::bookmarks::hosts(&tx)?;
+    let recent = {
+        let mut stmt = tx.prepare("SELECT host FROM favicons WHERE updated >= ?1")?;
+        stmt.query_map([since], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for host in recent.iter().filter(|h| !keep.contains(*h)) {
+        tx.execute("DELETE FROM favicons WHERE host = ?1", [host])?;
+    }
+    tx.commit()?;
+    Ok(removed)
+}
+
 /// Brings these pages' counts and last visit in line with their remaining visits; deletes
 /// the ones that have none left.
 fn refresh_urls(tx: &rusqlite::Transaction, mut urls: Vec<i64>) -> rusqlite::Result<()> {
@@ -452,6 +476,50 @@ mod tests {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn clearing_since_a_time_keeps_older_visits_and_bookmarked_icons() {
+        let mut conn = db::open_in_memory();
+        apply(&mut conn, &visit("https://a.test/", "A", false), 1_000).unwrap();
+        apply(&mut conn, &visit("https://a.test/", "A", false), 5_000).unwrap();
+        apply(&mut conn, &visit("https://b.test/", "B", false), 6_000).unwrap();
+        for (host, at) in [("a.test", 5_000), ("b.test", 6_000)] {
+            let icon = HistoryWrite::Icon {
+                host: host.into(),
+                png: vec![1, 2, 3],
+            };
+            apply(&mut conn, &icon, at).unwrap();
+        }
+        let bookmark = super::super::bookmarks::BookmarkWrite::Add {
+            parent: super::super::bookmarks::BAR,
+            title: "B".into(),
+            url: "https://b.test/".into(),
+        };
+        super::super::bookmarks::apply(&mut conn, &bookmark, 0).unwrap();
+        assert_eq!(clear_since(&mut conn, 4_000).unwrap(), 2);
+        assert_eq!(row(&conn, "https://a.test/"), ("A".into(), 1, 0, 1_000));
+        let gone: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM urls WHERE url = 'https://b.test/'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gone, 0);
+        let icons: Vec<String> = conn
+            .prepare("SELECT host FROM favicons")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            icons,
+            vec!["b.test".to_owned()],
+            "the bookmarked site's icon stays"
+        );
+        assert_eq!(clear_since(&mut conn, 0).unwrap(), 1);
     }
 
     #[test]

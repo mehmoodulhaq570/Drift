@@ -1,4 +1,4 @@
-use crate::models::{DownloadId, TabId};
+use crate::models::{DownloadId, PermissionKind, PermissionState, TabId};
 
 /// Every user intent becomes a `Command`; the app executes it against state and the engine.
 /// Navigation commands apply to the active tab.
@@ -55,6 +55,10 @@ pub enum Command {
     PauseDownload(DownloadId),
     ResumeDownload(DownloadId),
     CancelDownload(DownloadId),
+    /// Keeps a finished dangerous download: it gets its real name (ADR 0016).
+    KeepDownload(DownloadId),
+    /// Discards a finished dangerous download: its file is deleted.
+    DiscardDownload(DownloadId),
     /// Opens a completed download's file (flyout).
     OpenDownload(DownloadId),
     /// Shows a download's file in its folder (flyout).
@@ -78,5 +82,19 @@ pub enum Command {
     Find,
     /// Opens the print preview for the active page (Ctrl+P).
     Print,
+    /// The active tab's permission prompt: Allow or Block, saved for the site.
+    AnswerPermission {
+        allow: bool,
+    },
+    /// The prompt's close button: denied this time, asked again next time.
+    DismissPermission,
+    /// Changes a site's stored permission (`None`: the site asks again).
+    SetSitePermission {
+        origin: String,
+        kind: PermissionKind,
+        state: Option<PermissionState>,
+    },
+    /// Forgets every permission of a site.
+    ResetSitePermissions(String),
     Quit,
 }

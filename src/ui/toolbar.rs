@@ -19,6 +19,10 @@ const STAR_RIGHT: f32 = 4.0;
 /// "125%" left of the star while the page is zoomed; a click resets it.
 const ZOOM_W: f32 = 52.0;
 const ZOOM_GAP: f32 = 2.0;
+/// The lock (or warning) at the start of the site chip: shows the site's info and permissions.
+const SITE_W: f32 = 30.0;
+const SITE_H: f32 = 26.0;
+const SITE_LEFT: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToolbarLayout {
@@ -34,6 +38,8 @@ pub struct ToolbarLayout {
     pub address: RectF,
     /// Security or search icon inside the pill.
     pub address_icon: RectF,
+    /// The button around the security icon at the start of the site chip.
+    pub site: RectF,
     /// Where the native text field sits while editing.
     pub edit: RectF,
     /// The star button inside the pill. Its space is kept even when the page can't be
@@ -84,6 +90,12 @@ pub fn layout(width: f32, memory_pill: bool, zoom: bool, downloads: bool) -> Too
         STAR.min(pill_w),
         STAR,
     );
+    let site = RectF::new(
+        pill_x + SITE_LEFT,
+        mid - SITE_H / 2.0,
+        SITE_W.min(pill_w),
+        SITE_H,
+    );
     let edit_x = address_icon.right() + 8.0;
     let zoom = zoom.then(|| {
         let x = (star.x - ZOOM_GAP - ZOOM_W).max(edit_x);
@@ -104,6 +116,7 @@ pub fn layout(width: f32, memory_pill: bool, zoom: bool, downloads: bool) -> Too
         memory_pill,
         address,
         address_icon,
+        site,
         edit,
         star,
         zoom,
@@ -155,6 +168,14 @@ mod tests {
         // A pill too narrow for it never pushes the chip over the field's start.
         let tiny = layout(200.0, false, true, false);
         assert!(tiny.zoom.unwrap().x >= tiny.edit.x);
+    }
+
+    #[test]
+    fn the_site_button_covers_the_security_icon() {
+        let t = layout(1280.0, false, false, false);
+        assert!(t.site.x <= t.address_icon.x && t.site.right() >= t.address_icon.right());
+        assert!(t.site.y > t.address.y && t.site.bottom() < t.address.bottom());
+        assert!(t.site.right() < t.star.x);
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub mod downloads_page;
 pub mod error_page;
 pub mod history_page;
 pub mod navigation;
+pub mod permissions;
 pub mod settings_page;
 pub mod shortcuts;
 pub mod suggest;

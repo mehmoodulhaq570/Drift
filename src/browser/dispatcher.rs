@@ -17,14 +17,16 @@ use super::{
     error_page::{self, ErrorPage},
     history_page::{self, PageRequest},
     navigation::{self, SearchEngine},
+    permissions::{Permissions, Prompt},
     settings_page::{self, Changes},
     shortcuts,
 };
 use crate::{
-    engine::{Engine, EngineError, EngineEvent, NewWindowRequest},
+    engine::{Engine, EngineError, EngineEvent, NewWindowRequest, PermissionAnswer, SaveRequest},
     models::{
-        DownloadError, DownloadId, DownloadState, EngineProcess, LoadOutcome, Rect, Session,
-        SessionTab, TabId, Theme, VisitSource, url_host,
+        ClearData, DownloadError, DownloadId, DownloadState, EngineProcess, LoadOutcome,
+        PermissionKind, PermissionState, Rect, Session, SessionTab, TabId, Theme,
+        TrackingPrevention, VisitSource, url_host,
         zoom::{self, DEFAULT_PERCENT},
     },
     performance::policy::{LOADING_PROTECTION, TabAction, TabResourceInfo},
@@ -32,6 +34,7 @@ use crate::{
         bookmarks::{self, BookmarkWrite, Snapshot},
         downloads::DownloadWrite,
         history::{self, HistoryWrite},
+        permissions::SitePermission,
         worker::{Job, ReplyTo},
     },
     tabs::{
@@ -100,11 +103,18 @@ pub enum Effect {
     ShowDownloads {
         toggle: bool,
     },
+    /// A download waits for the user to choose where to save it: show the Save dialog.
+    ChooseSavePath {
+        request: SaveRequest,
+        path: String,
+    },
     /// Opens a downloaded file, or shows it in its folder.
     OpenFile {
         path: String,
         show: bool,
     },
+    /// Stored site permissions changed: open settings pages show the new list (ADR 0015).
+    SitePermissionsChanged,
 }
 
 /// What the settings page is sent.
@@ -114,6 +124,8 @@ pub enum SettingsPost {
     Current,
     /// The change was malformed and nothing was changed.
     Rejected,
+    /// "Clear browsing data" finished (`ok`) or failed.
+    Cleared { ok: bool },
 }
 
 /// What the bookmarks page is sent outside the replies to its icon requests.
@@ -148,6 +160,10 @@ pub struct Dispatcher {
     color_scheme: Theme,
     /// This run's downloads (ADR 0014).
     downloads: Downloads,
+    /// Stored site permissions and the prompts waiting for the user (ADR 0015).
+    permissions: Permissions,
+    /// The settings page waiting for "Clear browsing data" to finish.
+    clearing: Option<TabId>,
 }
 
 impl Dispatcher {
@@ -210,6 +226,8 @@ impl Dispatcher {
             zoom_levels: HashMap::new(),
             color_scheme: Theme::default(),
             downloads: Downloads::default(),
+            permissions: Permissions::default(),
+            clearing: None,
         };
         dispatcher.effects.push(Effect::SyncAddress { force: true });
         dispatcher.sync_window_title();
@@ -430,7 +448,11 @@ impl Dispatcher {
                 }
             }
             EngineAction::Resume => self.warn_on_err(id, "resume", |e, tab| e.resume(tab)),
-            EngineAction::CloseView => self.engine.destroy_view(id),
+            EngineAction::CloseView => {
+                // The engine dismisses the view's requests itself.
+                self.permissions.take_tab(id);
+                self.engine.destroy_view(id);
+            }
         }
     }
 
@@ -571,12 +593,31 @@ impl Dispatcher {
             Command::CancelDownload(id) => {
                 self.control_download(id, "cancel", |e| e.cancel_download(id))
             }
+            Command::KeepDownload(id) => {
+                if self.downloads.get(id).is_some_and(|d| d.needs_decision()) {
+                    info!(?id, "dangerous download kept");
+                    self.effects
+                        .push(Effect::Service(Job::KeepDownload { key: id }));
+                }
+            }
+            Command::DiscardDownload(id) => {
+                if self.downloads.discarded(id) {
+                    info!(?id, "dangerous download discarded");
+                    self.effects
+                        .push(Effect::Service(Job::Downloads(DownloadWrite::Discard {
+                            key: id,
+                        })));
+                    self.effects.push(Effect::DownloadChanged(id));
+                }
+            }
             Command::OpenDownload(id) | Command::ShowDownload(id) => {
                 let show = matches!(command, Command::ShowDownload(_));
-                // Only a finished file opens; a running one can still be shown in its folder.
+                // Only a finished file opens; a running one can still be shown in its folder. A
+                // dangerous file waiting to be kept does neither.
                 if let Some(d) = self.downloads.get(id).filter(|d| {
-                    d.state == DownloadState::Completed
-                        || (show && d.state != DownloadState::Cancelled)
+                    d.keep_as.is_none()
+                        && (d.state == DownloadState::Completed
+                            || (show && d.state != DownloadState::Cancelled))
                 }) {
                     let path = d.path.clone();
                     self.effects.push(Effect::OpenFile { path, show });
@@ -594,6 +635,31 @@ impl Dispatcher {
             Command::ZoomIn => self.zoom_active(zoom::zoom_in),
             Command::ZoomOut => self.zoom_active(zoom::zoom_out),
             Command::ZoomReset => self.zoom_active(|_| DEFAULT_PERCENT),
+            Command::AnswerPermission { allow } => self.answer_prompt(allow),
+            Command::DismissPermission => {
+                if let Some(prompt) = active.and_then(|id| self.permissions.take_prompt(id)) {
+                    for request in prompt.requests() {
+                        self.engine
+                            .answer_permission(request, PermissionAnswer::Dismiss);
+                    }
+                    self.effects.push(Effect::Repaint);
+                }
+            }
+            Command::SetSitePermission {
+                origin,
+                kind,
+                state,
+            } => self.set_site_permission(&origin, kind, state),
+            Command::ResetSitePermissions(origin) => {
+                let kinds: Vec<PermissionKind> = self
+                    .permissions
+                    .site(&origin)
+                    .map(|s| s.keys().copied().collect())
+                    .unwrap_or_default();
+                for kind in kinds {
+                    self.set_site_permission(&origin, kind, None);
+                }
+            }
             Command::Find => self.on_active("find", |e, tab| e.find(tab)),
             Command::Print => self.on_active("print", |e, tab| e.print(tab)),
             Command::CloseTab(id) => self.close_tab(id),
@@ -747,7 +813,9 @@ impl Dispatcher {
         let Some(closed) = self.tabs.close(id, Instant::now()) else {
             return;
         };
-        // A view still being created is destroyed when its ViewReady arrives.
+        // A view still being created is destroyed when its ViewReady arrives. The engine
+        // dismisses the view's permission requests.
+        self.permissions.take_tab(id);
         self.engine.destroy_view(id);
         info!(tab = ?id, tabs = self.tabs.len(), views = self.live_views(), "tab closed");
         debug!(url = %closed.tab.url, "closed tab");
@@ -858,6 +926,8 @@ impl Dispatcher {
                 t.load_overdue = false;
                 t.url = url;
                 self.on_tab_changed(tab);
+                // The page that asked is going away.
+                self.dismiss_prompts(tab);
             }
             EngineEvent::NavigationCompleted {
                 tab,
@@ -1005,14 +1075,39 @@ impl Dispatcher {
                 }
             }
             EngineEvent::BrowserProcessExited => self.restart_engine(),
+            EngineEvent::PermissionRequested {
+                tab,
+                request,
+                origin,
+                kind,
+            } => {
+                debug!(?tab, ?kind, "permission requested");
+                match self.permissions.ask(tab, origin, kind, request) {
+                    Some(state) => self.engine.answer_permission(request, answer_for(state)),
+                    None => self.effects.push(Effect::Repaint),
+                }
+            }
             EngineEvent::DownloadStarted {
                 tab,
                 id,
                 url,
                 path,
+                keep_as,
                 mime,
                 total,
-            } => self.on_download_started(tab, id, url, path, mime, total),
+            } => self.on_download_started(tab, id, url, (path, keep_as), mime, total),
+            EngineEvent::SaveAsRequested { request, path, .. } => {
+                self.effects.push(Effect::ChooseSavePath { request, path });
+            }
+            EngineEvent::BrowsingDataCleared { ok } => {
+                info!(ok, "browsing data cleared");
+                if let Some(tab) = self.clearing.take() {
+                    self.effects.push(Effect::SettingsPage {
+                        tab,
+                        post: SettingsPost::Cleared { ok },
+                    });
+                }
+            }
             EngineEvent::DownloadProgress {
                 id,
                 received,
@@ -1071,6 +1166,108 @@ impl Dispatcher {
         if let Some(url) = pending {
             self.load(id, url);
         }
+    }
+
+    // ---- Permissions (ADR 0015) -----------------------------------------------------------
+
+    /// The stored answers arrived from the worker. They are given to the engine's profile too,
+    /// in case it lost them (pages check them with `navigator.permissions.query`).
+    pub fn set_site_permissions(&mut self, rows: Vec<SitePermission>) {
+        for row in &rows {
+            self.engine
+                .set_site_permission(&row.origin, row.kind, Some(row.state));
+        }
+        self.permissions.load(rows);
+        self.settle_prompts();
+        self.effects.push(Effect::SitePermissionsChanged);
+    }
+
+    pub fn permissions(&self) -> &Permissions {
+        &self.permissions
+    }
+
+    /// The permission prompt the active tab shows, if any.
+    pub fn active_prompt(&self) -> Option<&Prompt> {
+        self.permissions.prompt(self.tabs.active_id()?)
+    }
+
+    /// Allow or Block on the active tab's prompt: answered, and saved for the site.
+    fn answer_prompt(&mut self, allow: bool) {
+        let Some(prompt) = self
+            .tabs
+            .active_id()
+            .and_then(|id| self.permissions.take_prompt(id))
+        else {
+            return;
+        };
+        let state = if allow {
+            PermissionState::Allow
+        } else {
+            PermissionState::Block
+        };
+        info!(kinds = ?prompt.kinds, ?state, "permission answered");
+        for request in prompt.requests() {
+            self.engine.answer_permission(request, answer_for(state));
+        }
+        for &kind in &prompt.kinds {
+            // The engine saved it in its profile with the answer.
+            self.store_permission(&prompt.origin, kind, Some(state));
+        }
+        self.settle_prompts();
+        self.effects.push(Effect::Repaint);
+    }
+
+    /// From the site's info popup or the settings page.
+    fn set_site_permission(
+        &mut self,
+        origin: &str,
+        kind: PermissionKind,
+        state: Option<PermissionState>,
+    ) {
+        if self.store_permission(origin, kind, state) {
+            self.engine.set_site_permission(origin, kind, state);
+            self.settle_prompts();
+            self.effects.push(Effect::Repaint);
+        }
+    }
+
+    /// Saves an answer; `false` if it didn't change.
+    fn store_permission(
+        &mut self,
+        origin: &str,
+        kind: PermissionKind,
+        state: Option<PermissionState>,
+    ) -> bool {
+        if !self.permissions.set(origin, kind, state) {
+            return false;
+        }
+        self.effects.push(Effect::Service(Job::SetPermission {
+            origin: origin.to_owned(),
+            kind,
+            state,
+        }));
+        self.effects.push(Effect::SitePermissionsChanged);
+        true
+    }
+
+    /// Answers waiting requests that now have a stored answer.
+    fn settle_prompts(&mut self) {
+        for (request, state) in self.permissions.take_answered() {
+            self.engine.answer_permission(request, answer_for(state));
+        }
+    }
+
+    /// The tab's page went away: its prompts go, unanswered.
+    fn dismiss_prompts(&mut self, tab: TabId) {
+        let requests = self.permissions.take_tab(tab);
+        if requests.is_empty() {
+            return;
+        }
+        for request in requests {
+            self.engine
+                .answer_permission(request, PermissionAnswer::Dismiss);
+        }
+        self.effects.push(Effect::Repaint);
     }
 
     // ---- Zoom ----------------------------------------------------------------------------
@@ -1375,6 +1572,12 @@ impl Dispatcher {
             downloads_page::PageRequest::Cancel(id) => {
                 return self.execute(Command::CancelDownload(id));
             }
+            downloads_page::PageRequest::Keep(id) => {
+                return self.execute(Command::KeepDownload(id));
+            }
+            downloads_page::PageRequest::Discard(id) => {
+                return self.execute(Command::DiscardDownload(id));
+            }
             downloads_page::PageRequest::Open { id, show } => Job::DownloadFile { id, show },
             downloads_page::PageRequest::Remove(ids) => Job::Downloads(DownloadWrite::Remove(ids)),
             downloads_page::PageRequest::Clear => {
@@ -1394,21 +1597,29 @@ impl Dispatcher {
         self.effects.push(Effect::Service(job));
     }
 
+    /// `paths`: where the file is saved, and where a dangerous one goes once kept.
     fn on_download_started(
         &mut self,
         tab: TabId,
         id: DownloadId,
         url: String,
-        path: String,
+        (path, keep_as): (String, Option<String>),
         mime: String,
         total: Option<u64>,
     ) {
-        info!(?tab, ?id, ?total, "download started");
+        info!(
+            ?tab,
+            ?id,
+            ?total,
+            dangerous = keep_as.is_some(),
+            "download started"
+        );
         self.effects
             .push(Effect::Service(Job::Downloads(DownloadWrite::Started {
                 key: id,
                 url: url.clone(),
                 path: path.clone(),
+                keep_as: keep_as.clone(),
                 mime,
                 total,
             })));
@@ -1422,6 +1633,7 @@ impl Dispatcher {
             state: DownloadState::InProgress,
             error: None,
             can_resume: false,
+            keep_as,
         });
         self.effects.push(Effect::DownloadChanged(id));
         self.effects.push(Effect::ShowDownloads { toggle: false });
@@ -1436,6 +1648,71 @@ impl Dispatcher {
             debug!(?tab, "closing the tab that only downloaded");
             self.close_tab(tab);
         }
+    }
+
+    /// The worker gave a kept dangerous download its real name (`None`: it couldn't).
+    pub fn on_download_kept(&mut self, id: DownloadId, path: Option<String>) {
+        match path {
+            Some(path) => {
+                if self.downloads.kept(id, path) {
+                    self.effects.push(Effect::DownloadChanged(id));
+                }
+            }
+            None => warn!(?id, "the kept download keeps its temporary name"),
+        }
+    }
+
+    /// "Clear browsing data" from the settings page in `tab` (ADR 0017): Drift's own history and
+    /// downloads list since `since` (Unix ms; 0 for all), and the engine's data of the same kinds.
+    /// The page hears when the engine is done.
+    fn clear_browsing_data(&mut self, tab: TabId, what: ClearData, since: i64) {
+        info!(?what, since, "clearing browsing data");
+        if what.history {
+            self.effects
+                .push(Effect::Service(Job::ClearHistory { since }));
+        }
+        if what.downloads {
+            self.effects
+                .push(Effect::Service(Job::ClearDownloads { since }));
+        }
+        match self
+            .engine
+            .clear_browsing_data(what, (since > 0).then_some(since))
+        {
+            Ok(()) => self.clearing = Some(tab),
+            Err(e) => {
+                warn!(error = %e, "couldn't clear the engine's browsing data");
+                self.effects.push(Effect::SettingsPage {
+                    tab,
+                    post: SettingsPost::Cleared { ok: false },
+                });
+            }
+        }
+    }
+
+    /// These finished downloads left the list ("Clear browsing data").
+    pub fn on_downloads_cleared(&mut self, ids: &[DownloadId]) {
+        for id in ids {
+            self.downloads.remove(*id);
+        }
+        self.effects.push(Effect::Repaint);
+    }
+
+    /// Tracking prevention level (settings).
+    pub fn set_tracking_prevention(&mut self, level: TrackingPrevention) {
+        if let Err(e) = self.engine.set_tracking_prevention(level) {
+            warn!(error = %e, "couldn't set the tracking prevention level");
+        }
+    }
+
+    /// "Ask where to save" (settings): each download waits for the Save dialog.
+    pub fn set_ask_where_to_save(&mut self, ask: bool) {
+        self.engine.set_ask_where_to_save(ask);
+    }
+
+    /// The Save dialog closed: the download starts at `path`, or is cancelled for `None`.
+    pub fn finish_save_as(&mut self, request: SaveRequest, path: Option<std::path::PathBuf>) {
+        self.engine.finish_save_as(request, path.as_deref());
     }
 
     /// A navigation ended without a new page: the address shows the page that stayed.
@@ -1498,6 +1775,17 @@ impl Dispatcher {
             }
             Some(settings_page::PageRequest::ChooseDownloadFolder) => {
                 self.effects.push(Effect::ChooseDownloadFolder)
+            }
+            Some(settings_page::PageRequest::SetPermission {
+                origin,
+                kind,
+                state,
+            }) => self.set_site_permission(&origin, kind, state),
+            Some(settings_page::PageRequest::ResetPermissions { origin }) => {
+                self.execute(Command::ResetSitePermissions(origin))
+            }
+            Some(settings_page::PageRequest::ClearData { what, range }) => {
+                self.clear_browsing_data(tab, what, range.since(unix_ms()));
             }
             None => {
                 warn!(?tab, "ignored an unknown request from the settings page");
@@ -1592,6 +1880,7 @@ impl Dispatcher {
                 for id in ids {
                     self.transition(id, Trigger::EngineLost);
                 }
+                self.permissions.clear_prompts();
                 for tab in self.tabs.iter_mut() {
                     tab.loading = false;
                     tab.audible = false;
@@ -1708,11 +1997,28 @@ fn complete_address(write: BookmarkWrite, search: &SearchEngine) -> Option<Bookm
     })
 }
 
+fn answer_for(state: PermissionState) -> PermissionAnswer {
+    match state {
+        PermissionState::Allow => PermissionAnswer::Allow,
+        PermissionState::Block => PermissionAnswer::Block,
+    }
+}
+
+/// Now, in Unix milliseconds.
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        engine::fake::{Call, FakeEngine},
+        engine::{
+            PermissionRequest,
+            fake::{Call, FakeEngine},
+        },
         models::NavError,
         tabs::manager::PERFORMANCE_URL,
     };
@@ -1959,6 +2265,7 @@ mod tests {
             id: DownloadId(id),
             url: url.into(),
             path: format!(r"C:\Downloads\{id}.zip"),
+            keep_as: None,
             mime: "application/zip".into(),
             total: Some(100),
         });
@@ -3036,6 +3343,60 @@ mod tests {
     }
 
     #[test]
+    fn clear_browsing_data_clears_drift_and_the_engine_then_tells_the_page() {
+        let (mut d, engine) = running();
+        d.execute(Command::OpenSettings);
+        let page = active(&d);
+        d.take_effects();
+        engine.take_calls();
+        message(
+            &mut d,
+            page.0,
+            SETTINGS_URL,
+            r#"{"type":"clearData","range":"all","history":true,"cookies":true,"cache":false,"downloads":true}"#,
+        );
+        assert_eq!(
+            jobs(&mut d),
+            vec![
+                Job::ClearHistory { since: 0 },
+                Job::ClearDownloads { since: 0 }
+            ]
+        );
+        let what = ClearData {
+            history: true,
+            cookies: true,
+            cache: false,
+            downloads: true,
+        };
+        assert_eq!(
+            engine.take_calls(),
+            vec![Call::ClearBrowsingData(what, None)]
+        );
+        d.handle(EngineEvent::BrowsingDataCleared { ok: true });
+        assert_eq!(
+            d.take_effects(),
+            vec![Effect::SettingsPage {
+                tab: page,
+                post: SettingsPost::Cleared { ok: true }
+            }]
+        );
+        // A time range reaches the engine as a start time.
+        message(
+            &mut d,
+            page.0,
+            SETTINGS_URL,
+            r#"{"type":"clearData","range":"hour","history":false,"cookies":false,"cache":true,"downloads":false}"#,
+        );
+        assert_eq!(jobs(&mut d), vec![]);
+        let calls = engine.take_calls();
+        assert!(
+            matches!(calls.as_slice(), [Call::ClearBrowsingData(w, Some(since))]
+                if w.cache && !w.cookies && *since > 0),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
     fn ctrl_shift_o_opens_the_bookmarks_page_once() {
         let (mut d, _engine) = running();
         d.execute(Command::OpenBookmarks);
@@ -3207,5 +3568,213 @@ mod tests {
         d.take_effects();
         icon(&mut d, vec![4]);
         assert_eq!(jobs(&mut d), vec![], "Drift's own pages");
+    }
+
+    // ---- Permissions -------------------------------------------------------------------
+
+    fn ask(d: &mut Dispatcher, tab: u64, kind: PermissionKind, request: u64) {
+        d.handle(EngineEvent::PermissionRequested {
+            tab: TabId(tab),
+            request: PermissionRequest(request),
+            origin: "https://a.test".into(),
+            kind,
+        });
+    }
+
+    fn answers(engine: &FakeEngine) -> Vec<(u64, PermissionAnswer)> {
+        engine
+            .take_calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::AnswerPermission(r, a) => Some((r.0, a)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_prompt_answers_every_request_and_saves_the_answer() {
+        let (mut d, engine) = running();
+        load_page(&mut d, 1, 1, "https://a.test/call");
+        ask(&mut d, 1, PermissionKind::Camera, 1);
+        ask(&mut d, 1, PermissionKind::Microphone, 2);
+        assert_eq!(answers(&engine), vec![]);
+        let prompt = d.active_prompt().unwrap();
+        assert_eq!(prompt.origin, "https://a.test");
+        assert_eq!(
+            prompt.kinds,
+            vec![PermissionKind::Camera, PermissionKind::Microphone]
+        );
+        d.take_effects();
+        d.execute(Command::AnswerPermission { allow: true });
+        assert_eq!(
+            answers(&engine),
+            vec![(1, PermissionAnswer::Allow), (2, PermissionAnswer::Allow)]
+        );
+        assert_eq!(d.active_prompt(), None);
+        assert_eq!(
+            jobs(&mut d),
+            [PermissionKind::Camera, PermissionKind::Microphone].map(|kind| {
+                Job::SetPermission {
+                    origin: "https://a.test".into(),
+                    kind,
+                    state: Some(PermissionState::Allow),
+                }
+            })
+        );
+        // Asked again: answered from what was saved, no prompt.
+        ask(&mut d, 1, PermissionKind::Camera, 3);
+        assert_eq!(answers(&engine), vec![(3, PermissionAnswer::Allow)]);
+        assert_eq!(d.active_prompt(), None);
+    }
+
+    #[test]
+    fn unanswered_prompts_go_with_their_page() {
+        let (mut d, engine) = running();
+        load_page(&mut d, 1, 1, "https://a.test/");
+        ask(&mut d, 1, PermissionKind::Location, 1);
+        d.take_effects();
+        d.execute(Command::DismissPermission);
+        assert_eq!(answers(&engine), vec![(1, PermissionAnswer::Dismiss)]);
+        assert!(jobs(&mut d).is_empty(), "a dismissed prompt saves nothing");
+
+        ask(&mut d, 1, PermissionKind::Location, 2);
+        start(&mut d, 1, 2, "https://b.test/");
+        assert_eq!(answers(&engine), vec![(2, PermissionAnswer::Dismiss)]);
+        assert_eq!(d.active_prompt(), None);
+
+        // A closed tab's requests are dismissed by the engine when its view closes.
+        ask(&mut d, 1, PermissionKind::Location, 3);
+        d.execute(Command::CloseTab(TabId(1)));
+        assert_eq!(d.permissions().prompt(TabId(1)), None);
+    }
+
+    #[test]
+    fn stored_answers_reach_the_profile_and_settle_waiting_prompts() {
+        let (mut d, engine) = running();
+        load_page(&mut d, 1, 1, "https://a.test/");
+        ask(&mut d, 1, PermissionKind::Camera, 1);
+        engine.take_calls();
+        d.set_site_permissions(vec![SitePermission {
+            origin: "https://a.test".into(),
+            kind: PermissionKind::Camera,
+            state: PermissionState::Block,
+        }]);
+        assert_eq!(
+            engine.take_calls(),
+            vec![
+                Call::SitePermission(
+                    "https://a.test".into(),
+                    PermissionKind::Camera,
+                    Some(PermissionState::Block)
+                ),
+                Call::AnswerPermission(PermissionRequest(1), PermissionAnswer::Block),
+            ]
+        );
+        assert_eq!(d.active_prompt(), None);
+        assert!(d.take_effects().contains(&Effect::SitePermissionsChanged));
+
+        // Changed from the site info or the settings page: saved and given to the profile.
+        d.execute(Command::SetSitePermission {
+            origin: "https://a.test".into(),
+            kind: PermissionKind::Camera,
+            state: Some(PermissionState::Allow),
+        });
+        d.execute(Command::ResetSitePermissions("https://a.test".into()));
+        assert_eq!(
+            engine.take_calls(),
+            vec![
+                Call::SitePermission(
+                    "https://a.test".into(),
+                    PermissionKind::Camera,
+                    Some(PermissionState::Allow)
+                ),
+                Call::SitePermission("https://a.test".into(), PermissionKind::Camera, None),
+            ]
+        );
+        assert_eq!(jobs(&mut d).len(), 2);
+        assert!(d.permissions().sites().is_empty());
+    }
+
+    // ---- Dangerous downloads and "ask where to save" (ADR 0016) ---------------------------
+
+    fn dangerous_finished(d: &mut Dispatcher, id: u64) {
+        d.handle(EngineEvent::DownloadStarted {
+            tab: TabId(1),
+            id: DownloadId(id),
+            url: "https://a.test/setup.exe".into(),
+            path: r"C:\Downloads\Unconfirmed 1.download".into(),
+            keep_as: Some(r"C:\Downloads\setup.exe".into()),
+            mime: String::new(),
+            total: Some(10),
+        });
+        d.handle(EngineEvent::DownloadChanged {
+            id: DownloadId(id),
+            state: DownloadState::Completed,
+            error: None,
+            can_resume: false,
+            received: 10,
+        });
+        d.take_effects();
+    }
+
+    #[test]
+    fn a_dangerous_download_is_kept_or_discarded_and_never_opened_before() {
+        let (mut d, _engine) = running();
+        dangerous_finished(&mut d, 1);
+        d.execute(Command::OpenDownload(DownloadId(1)));
+        assert!(
+            !d.take_effects()
+                .iter()
+                .any(|e| matches!(e, Effect::OpenFile { .. })),
+            "not opened before it is kept"
+        );
+        d.execute(Command::KeepDownload(DownloadId(1)));
+        assert_eq!(jobs(&mut d), vec![Job::KeepDownload { key: DownloadId(1) }]);
+        d.on_download_kept(DownloadId(1), Some(r"C:\Downloads\setup.exe".into()));
+        let kept = d.downloads().get(DownloadId(1)).unwrap();
+        assert_eq!(
+            (kept.path.as_str(), kept.keep_as.as_ref()),
+            (r"C:\Downloads\setup.exe", None)
+        );
+        d.execute(Command::KeepDownload(DownloadId(1)));
+        assert!(jobs(&mut d).is_empty(), "kept once");
+
+        dangerous_finished(&mut d, 2);
+        d.execute(Command::DiscardDownload(DownloadId(2)));
+        assert_eq!(
+            jobs(&mut d),
+            vec![Job::Downloads(DownloadWrite::Discard {
+                key: DownloadId(2)
+            })]
+        );
+        let discarded = d.downloads().get(DownloadId(2)).unwrap();
+        assert_eq!(discarded.state, DownloadState::Cancelled);
+        assert_eq!(discarded.file_name(), "setup.exe");
+    }
+
+    #[test]
+    fn ask_where_to_save_goes_through_the_save_dialog() {
+        let (mut d, engine) = running();
+        d.set_ask_where_to_save(true);
+        d.handle(EngineEvent::SaveAsRequested {
+            tab: TabId(1),
+            request: SaveRequest(7),
+            path: r"C:\Downloads\a.zip".into(),
+        });
+        assert!(d.take_effects().contains(&Effect::ChooseSavePath {
+            request: SaveRequest(7),
+            path: r"C:\Downloads\a.zip".into(),
+        }));
+        d.finish_save_as(SaveRequest(7), Some(r"D:\b.zip".into()));
+        d.finish_save_as(SaveRequest(8), None);
+        assert_eq!(
+            engine.take_calls(),
+            vec![
+                Call::AskWhereToSave(true),
+                Call::FinishSaveAs(SaveRequest(7), Some(r"D:\b.zip".into())),
+                Call::FinishSaveAs(SaveRequest(8), None),
+            ]
+        );
     }
 }

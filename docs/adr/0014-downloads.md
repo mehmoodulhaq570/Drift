@@ -43,9 +43,10 @@ replaces it.
 
 ## Consequences
 
-- No "ask where to save" and no dangerous-file warnings yet. SmartScreen in WebView2 still checks files.
-- Chromium asks before a page starts a second download without a click. Drift shows no such prompt yet,
-  so those downloads are blocked until the page reloads. The permissions step will add the prompt.
+- "Ask where to save" and dangerous-file warnings came later (ADR 0016). SmartScreen in WebView2 still
+  checks files.
+- Chromium asks before a page starts a second download without a click. Drift asks with its permission
+  prompt (ADR 0015).
 - Resuming after a restart isn't possible: WebView2 can't resume an operation from an earlier run.
 - Measured in the real app: pause and resume of a 1 GB download produced a correct file; cancel removes
   the partial file; a tab closed during a download still finishes it.

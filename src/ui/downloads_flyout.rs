@@ -27,6 +27,8 @@ const FOOTER: f32 = 40.0;
 const ICON: f32 = 20.0;
 const BUTTON: f32 = 28.0;
 const BUTTON_GAP: f32 = 2.0;
+/// Keep and Discard are words, not icons: the choice matters.
+const TEXT_BUTTON: f32 = 64.0;
 /// Gap between the button and the flyout.
 const GAP: f32 = 4.0;
 
@@ -36,6 +38,26 @@ pub enum Action {
     Resume,
     Cancel,
     Show,
+    /// A finished dangerous download (ADR 0016).
+    Keep,
+    Discard,
+}
+
+impl Action {
+    fn width(self) -> f32 {
+        match self {
+            Self::Keep | Self::Discard => TEXT_BUTTON,
+            _ => BUTTON,
+        }
+    }
+
+    fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Keep => Some("Keep"),
+            Self::Discard => Some("Discard"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +71,9 @@ pub enum FlyoutHit {
 
 /// The buttons a download in this state has, left to right.
 pub fn actions(d: &Download) -> &'static [Action] {
+    if d.needs_decision() {
+        return &[Action::Keep, Action::Discard];
+    }
     match d.state {
         DownloadState::InProgress => &[Action::Pause, Action::Cancel],
         DownloadState::Paused => &[Action::Resume, Action::Cancel],
@@ -71,14 +96,14 @@ fn row_rect(i: usize) -> RectF {
     )
 }
 
-fn button_rects(row: RectF, count: usize) -> impl Iterator<Item = RectF> {
+fn button_rects(row: RectF, acts: &[Action]) -> impl Iterator<Item = RectF> + '_ {
     let right = row.x + row.width - 10.0;
-    (0..count).map(move |i| {
-        let from_right = (count - i) as f32;
+    (0..acts.len()).map(move |i| {
+        let after: f32 = acts[i..].iter().map(|a| a.width() + BUTTON_GAP).sum();
         RectF::new(
-            right - from_right * BUTTON - (from_right - 1.0) * BUTTON_GAP,
+            right - after + BUTTON_GAP,
             row.y + (ROW - BUTTON) / 2.0,
-            BUTTON,
+            acts[i].width(),
             BUTTON,
         )
     })
@@ -104,7 +129,7 @@ pub fn hit(rows: &[Download], x: f32, y: f32) -> Option<FlyoutHit> {
             return None;
         }
         let acts = actions(d);
-        button_rects(r, acts.len())
+        button_rects(r, acts)
             .zip(acts)
             .find(|(b, _)| b.contains(x, y))
             .map(|(_, &a)| FlyoutHit::Button(d.id, a))
@@ -134,6 +159,9 @@ pub fn format_bytes(bytes: u64) -> String {
 
 /// The line under the file name.
 pub fn status(d: &Download) -> String {
+    if d.needs_decision() {
+        return "Can harm your computer".into();
+    }
     let amount = match d.total {
         Some(total) => format!("{} of {}", format_bytes(d.received), format_bytes(total)),
         None => format_bytes(d.received),
@@ -164,6 +192,7 @@ fn tooltip_icon(action: Action) -> Icon {
         Action::Resume => Icon::Play,
         Action::Cancel => Icon::Close,
         Action::Show => Icon::Folder,
+        Action::Keep | Action::Discard => Icon::Close,
     }
 }
 
@@ -172,6 +201,7 @@ struct Fonts {
     name: TextFormat,
     status: TextFormat,
     link: TextFormat,
+    button: TextFormat,
 }
 
 pub struct DownloadsFlyout {
@@ -194,6 +224,7 @@ impl DownloadsFlyout {
             name: canvas.text_format(font::TEXT, font::TAB, Weight::Semibold, Align::Leading)?,
             status: canvas.text_format(font::TEXT, 12.0, Weight::Regular, Align::Leading)?,
             link: canvas.text_format(font::TEXT, font::TAB, Weight::Semibold, Align::Center)?,
+            button: canvas.text_format(font::TEXT, font::TAB, Weight::Semibold, Align::Center)?,
         };
         Ok(Self {
             hwnd,
@@ -292,19 +323,25 @@ impl DownloadsFlyout {
             }
             for (i, d) in rows.iter().enumerate() {
                 let r = row_rect(i);
-                if hover == Some(FlyoutHit::Row(d.id)) && d.state == DownloadState::Completed {
+                let warn = d.needs_decision();
+                if hover == Some(FlyoutHit::Row(d.id))
+                    && d.state == DownloadState::Completed
+                    && !warn
+                {
                     f.fill_rounded(r, 8.0, p.hover);
                 }
                 let icon = RectF::new(r.x + 12.0, r.y + (ROW - ICON) / 2.0, ICON, ICON);
                 let dim = matches!(d.state, DownloadState::Cancelled | DownloadState::Failed);
-                icons::draw(
-                    f,
-                    Icon::File,
-                    icon,
-                    if dim { p.text_disabled } else { p.icon },
-                );
+                let (glyph, color) = if warn {
+                    (Icon::Warning, p.danger_glyph)
+                } else if dim {
+                    (Icon::File, p.text_disabled)
+                } else {
+                    (Icon::File, p.icon)
+                };
+                icons::draw(f, glyph, icon, color);
                 let acts = actions(d);
-                let buttons: Vec<RectF> = button_rects(r, acts.len()).collect();
+                let buttons: Vec<RectF> = button_rects(r, acts).collect();
                 let x = icon.right() + 12.0;
                 let right = buttons.first().map_or(r.right() - 12.0, |b| b.x - 8.0);
                 let w = (right - x).max(0.0);
@@ -319,7 +356,7 @@ impl DownloadsFlyout {
                     RectF::new(x, r.y + 9.0, w, 20.0),
                     name_color,
                 );
-                let status_color = if d.state == DownloadState::Failed {
+                let status_color = if d.state == DownloadState::Failed || warn {
                     p.danger_glyph
                 } else {
                     p.text_secondary
@@ -344,7 +381,19 @@ impl DownloadsFlyout {
                     }
                 }
                 for (b, &a) in buttons.iter().zip(acts) {
-                    if hover == Some(FlyoutHit::Button(d.id, a)) {
+                    let hovered = hover == Some(FlyoutHit::Button(d.id, a));
+                    if let Some(label) = a.label() {
+                        let bg = if hovered { p.hover } else { p.chip };
+                        f.fill_rounded(*b, BUTTON / 2.0, bg);
+                        let color = if a == Action::Discard {
+                            p.accent
+                        } else {
+                            p.text_primary
+                        };
+                        f.text(label, &fonts.button, *b, color);
+                        continue;
+                    }
+                    if hovered {
                         f.fill_rounded(*b, BUTTON / 2.0, p.hover);
                     }
                     let g = RectF::new(b.x + 7.0, b.y + 7.0, 14.0, 14.0);
@@ -382,6 +431,7 @@ mod tests {
             state,
             error: None,
             can_resume: false,
+            keep_as: None,
         }
     }
 
@@ -397,7 +447,7 @@ mod tests {
             hit(&rows, r0.x + 20.0, mid),
             Some(FlyoutHit::Row(DownloadId(1)))
         );
-        let buttons: Vec<RectF> = button_rects(r0, 2).collect();
+        let buttons: Vec<RectF> = button_rects(r0, &[Action::Pause, Action::Cancel]).collect();
         assert!(buttons[0].right() < buttons[1].x);
         assert!(buttons[1].right() <= r0.right());
         assert_eq!(
@@ -409,7 +459,7 @@ mod tests {
             Some(FlyoutHit::Button(DownloadId(1), Action::Cancel))
         );
         let r1 = row_rect(1);
-        let show = button_rects(r1, 1).next().unwrap();
+        let show = button_rects(r1, &[Action::Show]).next().unwrap();
         assert_eq!(
             hit(&rows, show.x + 4.0, r1.y + ROW / 2.0),
             Some(FlyoutHit::Button(DownloadId(2), Action::Show))
@@ -418,6 +468,33 @@ mod tests {
         assert_eq!(hit(&rows, 100.0, footer.y + 10.0), Some(FlyoutHit::SeeAll));
         assert_eq!(hit(&rows, 100.0, 10.0), None, "header");
         assert_eq!(height(2), footer.bottom() + PADDING);
+    }
+
+    #[test]
+    fn a_finished_dangerous_download_asks_keep_or_discard() {
+        let mut d = download(1, DownloadState::InProgress);
+        d.keep_as = Some(r"C:\Downloads\setup.exe".into());
+        assert_eq!(
+            actions(&d),
+            &[Action::Pause, Action::Cancel],
+            "not while running"
+        );
+        d.state = DownloadState::Completed;
+        assert_eq!(actions(&d), &[Action::Keep, Action::Discard]);
+        assert_eq!(d.file_name(), "setup.exe");
+        assert_eq!(status(&d), "Can harm your computer");
+        let r = row_rect(0);
+        let [keep, discard]: [RectF; 2] = button_rects(r, actions(&d))
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert_eq!(keep.width, TEXT_BUTTON);
+        assert!(keep.right() < discard.x && discard.right() <= r.right());
+        let rows = [d];
+        assert_eq!(
+            hit(&rows, discard.x + 4.0, r.y + ROW / 2.0),
+            Some(FlyoutHit::Button(DownloadId(1), Action::Discard))
+        );
     }
 
     #[test]

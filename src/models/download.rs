@@ -96,9 +96,132 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
+/// File types that can run code when opened. Downloads of these are saved under a temporary
+/// name until the user keeps them (ADR 0016).
+const DANGEROUS: &[&str] = &[
+    "ad",
+    "ade",
+    "adp",
+    "app",
+    "appinstaller",
+    "application",
+    "appref-ms",
+    "appx",
+    "appxbundle",
+    "bas",
+    "bat",
+    "chm",
+    "cmd",
+    "com",
+    "cpl",
+    "crt",
+    "diagcab",
+    "dll",
+    "exe",
+    "gadget",
+    "hlp",
+    "hta",
+    "inf",
+    "ins",
+    "isp",
+    "jar",
+    "js",
+    "jse",
+    "lnk",
+    "mde",
+    "msc",
+    "msh",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "mst",
+    "ocx",
+    "pif",
+    "pl",
+    "ps1",
+    "ps1xml",
+    "ps2",
+    "psc1",
+    "psm1",
+    "py",
+    "pyw",
+    "reg",
+    "scf",
+    "scr",
+    "sct",
+    "settingcontent-ms",
+    "shb",
+    "shs",
+    "sys",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "vhd",
+    "vhdx",
+    "ws",
+    "wsc",
+    "wsf",
+    "wsh",
+    "xbap",
+    "xll",
+];
+
+/// Whether a file with this name can run code when opened (by its extension, case ignored).
+/// Trailing dots and spaces, which Windows drops, don't hide the extension.
+pub fn is_dangerous(name: &str) -> bool {
+    let name = name.trim_end_matches(['.', ' ']);
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| DANGEROUS.iter().any(|d| d.eq_ignore_ascii_case(ext.trim())))
+}
+
+/// Where a dangerous download is saved until it is kept: `Unconfirmed 123456.download` next to
+/// where it belongs. `seed` makes the name unlikely to exist already.
+pub fn unconfirmed_path(path: &str, seed: u64) -> String {
+    let folder = path.len() - file_name(path).len();
+    format!(
+        "{}Unconfirmed {:06}.download",
+        &path[..folder],
+        seed % 1_000_000
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dangerous_types() {
+        for name in [
+            "setup.exe",
+            "SETUP.EXE",
+            "a.tar.ps1",
+            "x.msi",
+            "run.bat. ",
+            "link.url",
+        ] {
+            assert!(is_dangerous(name), "{name}");
+        }
+        for name in [
+            "report.pdf",
+            "photo.jpg",
+            "exe",
+            "archive.zip",
+            "notes.txt",
+            "x.exe.txt",
+        ] {
+            assert!(!is_dangerous(name), "{name}");
+        }
+        assert_eq!(
+            unconfirmed_path(r"C:\Downloads\setup.exe", 1_234_567),
+            r"C:\Downloads\Unconfirmed 234567.download"
+        );
+        assert_eq!(
+            unconfirmed_path("setup.exe", 5),
+            "Unconfirmed 000005.download"
+        );
+    }
 
     #[test]
     fn codes_round_trip() {

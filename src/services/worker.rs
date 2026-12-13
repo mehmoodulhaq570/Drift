@@ -23,11 +23,12 @@ use rusqlite::Connection;
 use tracing::{error, info, warn};
 
 use crate::{
-    models::{TabId, url_host},
+    models::{DownloadId, PermissionKind, PermissionState, TabId, url_host},
     services::{
         bookmarks::{self, BookmarkWrite, Snapshot},
         downloads::{self, DownloadRow, DownloadWrite},
         history::{self, Candidate, HistoryPage, HistoryQuery, HistoryWrite},
+        permissions::{self, SitePermission},
         zoom,
     },
     storage::{
@@ -72,6 +73,20 @@ pub enum Job {
         host: String,
         percent: u16,
     },
+    /// "Clear browsing data": history since this time (Unix ms; 0 for all).
+    ClearHistory {
+        since: i64,
+    },
+    /// "Clear browsing data": the finished downloads in the list started since this time.
+    ClearDownloads {
+        since: i64,
+    },
+    /// Remembers the answer to a site's permission request (`None` forgets it).
+    SetPermission {
+        origin: String,
+        kind: PermissionKind,
+        state: Option<PermissionState>,
+    },
     /// The stored icons of these sites, for the bookmarks page in `to.tab`.
     SiteIcons {
         to: ReplyTo,
@@ -93,6 +108,10 @@ pub enum Job {
     DownloadsQuery {
         to: ReplyTo,
     },
+    /// Gives a dangerous download of this run, kept by the user, its real name (ADR 0016).
+    KeepDownload {
+        key: DownloadId,
+    },
     /// The saved file of a download in the list, to open it or show it in its folder.
     DownloadFile {
         id: i64,
@@ -113,11 +132,15 @@ impl Job {
             Self::Bookmarks(write) => write.name(),
             Self::SiteIcons { .. } => "site icons",
             Self::SetZoom { .. } => "save zoom",
+            Self::SetPermission { .. } => "save permission",
+            Self::ClearHistory { .. } => "clear history",
+            Self::ClearDownloads { .. } => "clear the downloads list",
             Self::SaveSettings { .. } => "save settings",
             Self::WritePage { .. } => "write page",
             Self::Downloads(write) => write.name(),
             Self::DownloadsQuery { .. } => "downloads query",
             Self::DownloadFile { .. } => "download file",
+            Self::KeepDownload { .. } => "keep download",
         }
     }
 }
@@ -148,6 +171,8 @@ pub enum Reply {
     Bookmarks(Box<Snapshot>),
     /// Every site's zoom other than 100 %: sent once the database is open.
     ZoomLevels(Vec<(String, u16)>),
+    /// Every stored site permission: sent once the database is open.
+    Permissions(Vec<SitePermission>),
     /// For the bookmarks page in `to.tab`: the icons found (PNG, by host); empty if it failed.
     SiteIcons {
         to: ReplyTo,
@@ -157,6 +182,13 @@ pub enum Reply {
     Downloads {
         to: ReplyTo,
         rows: Option<Vec<DownloadRow>>,
+    },
+    /// These downloads are gone from the list ("Clear browsing data").
+    DownloadsCleared(Vec<DownloadId>),
+    /// A kept dangerous download now has this path; `None` if it couldn't be renamed.
+    DownloadKept {
+        key: DownloadId,
+        path: Option<String>,
     },
     /// The file of a download in the list, to open (or show, if `show`).
     DownloadFile { path: String, show: bool },
@@ -196,6 +228,10 @@ impl ServiceWorker {
                 }
                 if let Some(levels) = conn.as_ref().and_then(zoom_levels) {
                     lock(&out).push(levels);
+                    notify();
+                }
+                if let Some(stored) = conn.as_ref().and_then(site_permissions) {
+                    lock(&out).push(stored);
                     notify();
                 }
                 let mut next_expiry = Instant::now();
@@ -320,6 +356,16 @@ fn zoom_levels(conn: &Connection) -> Option<Reply> {
     }
 }
 
+fn site_permissions(conn: &Connection) -> Option<Reply> {
+    match permissions::load(conn) {
+        Ok(stored) => Some(Reply::Permissions(stored)),
+        Err(e) => {
+            warn!(error = %e, "couldn't read site permissions");
+            None
+        }
+    }
+}
+
 fn expire(conn: &mut Connection) {
     let started = Instant::now();
     match history::expire(conn, unix_ms()) {
@@ -375,12 +421,19 @@ fn failed(job: &Job) -> Option<Reply> {
         | Job::SaveSettings { .. }
         | Job::WritePage { .. }
         | Job::SetZoom { .. }
+        | Job::SetPermission { .. }
+        | Job::ClearHistory { .. }
         | Job::Downloads(_)
         | Job::DownloadFile { .. } => None,
         Job::DownloadsQuery { to } => Some(Reply::Downloads {
             to: *to,
             rows: None,
         }),
+        Job::KeepDownload { key } => Some(Reply::DownloadKept {
+            key: *key,
+            path: None,
+        }),
+        Job::ClearDownloads { .. } => Some(Reply::DownloadsCleared(Vec::new())),
         Job::HistoryQuery { to, .. } | Job::HistoryDelete { to, .. } => Some(Reply::History {
             to: *to,
             reply: HistoryReply::Failed,
@@ -430,6 +483,19 @@ fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
             zoom::set(conn, host, *percent)?;
             None
         }
+        Job::ClearHistory { since } => {
+            let removed = history::clear_since(conn, *since)?;
+            info!(removed, "history cleared");
+            None
+        }
+        Job::SetPermission {
+            origin,
+            kind,
+            state,
+        } => {
+            permissions::set(conn, origin, *kind, *state, now)?;
+            None
+        }
         Job::Downloads(write) => {
             downloads::apply(conn, write, now)?;
             None
@@ -438,6 +504,16 @@ fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
             to: *to,
             rows: Some(downloads::list(conn)?),
         }),
+        Job::KeepDownload { key } => Some(Reply::DownloadKept {
+            key: *key,
+            path: downloads::keep(conn, *key)?,
+        }),
+        Job::ClearDownloads { since } => Some(Reply::DownloadsCleared(
+            downloads::clear_since(conn, *since)?
+                .into_iter()
+                .map(DownloadId)
+                .collect(),
+        )),
         Job::DownloadFile { id, show } => {
             downloads::path(conn, *id)?.map(|path| Reply::DownloadFile { path, show: *show })
         }
@@ -540,13 +616,19 @@ mod tests {
         }
         // Replies are queued just before `notify` runs; stopping the worker settles both.
         drop(worker);
-        // The bookmarks snapshot and zoom levels sent when the database opened, then the
-        // query's answer.
-        assert_eq!(notified.load(Ordering::SeqCst), 3);
-        let [Reply::Bookmarks(_), Reply::ZoomLevels(levels), reply] = replies.as_slice() else {
+        // The bookmarks snapshot, zoom levels and site permissions sent when the database
+        // opened, then the query's answer.
+        assert_eq!(notified.load(Ordering::SeqCst), 4);
+        let [
+            Reply::Bookmarks(_),
+            Reply::ZoomLevels(levels),
+            Reply::Permissions(stored),
+            reply,
+        ] = replies.as_slice()
+        else {
             panic!("startup replies and one answer expected: {replies:?}");
         };
-        assert!(levels.is_empty());
+        assert!(levels.is_empty() && stored.is_empty());
         let Reply::History {
             to,
             reply: HistoryReply::Page(page),
@@ -610,7 +692,12 @@ mod tests {
         };
         assert_eq!(text, "git");
         assert_eq!(ranked[0].url, "https://github.com/");
-        assert!(replies.len() <= 3);
+        // Besides the startup replies, only the newest request was answered.
+        let answers = replies
+            .iter()
+            .filter(|r| matches!(r, Reply::Suggestions { .. }))
+            .count();
+        assert_eq!(answers, 1);
     }
 
     /// Waits for the first reply that `pick` accepts.

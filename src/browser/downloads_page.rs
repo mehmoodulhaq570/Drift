@@ -17,6 +17,9 @@ pub enum PageRequest {
     Pause(DownloadId),
     Resume(DownloadId),
     Cancel(DownloadId),
+    /// Keep or discard a finished dangerous download (ADR 0016).
+    Keep(DownloadId),
+    Discard(DownloadId),
     /// Open the file of the download in this row, or show it in its folder.
     Open {
         id: i64,
@@ -34,6 +37,8 @@ enum Message {
     Pause { key: u64 },
     Resume { key: u64 },
     Cancel { key: u64 },
+    Keep { key: u64 },
+    Discard { key: u64 },
     Open { id: i64 },
     Show { id: i64 },
     Remove { ids: Vec<i64> },
@@ -46,6 +51,8 @@ pub fn parse(json: &str) -> Option<PageRequest> {
         Message::Pause { key } => PageRequest::Pause(DownloadId(key)),
         Message::Resume { key } => PageRequest::Resume(DownloadId(key)),
         Message::Cancel { key } => PageRequest::Cancel(DownloadId(key)),
+        Message::Keep { key } => PageRequest::Keep(DownloadId(key)),
+        Message::Discard { key } => PageRequest::Discard(DownloadId(key)),
         Message::Open { id } => PageRequest::Open { id, show: false },
         Message::Show { id } => PageRequest::Open { id, show: true },
         Message::Remove { ids } if !ids.is_empty() && ids.len() <= MAX_REMOVE => {

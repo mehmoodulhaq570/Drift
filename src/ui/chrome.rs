@@ -27,6 +27,8 @@ pub enum ChromeHit {
     Star,
     /// The zoom chip in the address pill (resets the zoom).
     Zoom,
+    /// The lock at the start of the address pill: the site's info and permissions.
+    Site,
     /// The downloads button (shows the downloads flyout).
     Downloads,
     /// A bookmark on the bar, by index in the bar folder.
@@ -47,6 +49,8 @@ pub struct ChromeLayout {
     pub fullscreen: bool,
     /// The active page can be bookmarked, so the star is shown.
     pub star: bool,
+    /// The active page belongs to a site, so the lock opens its info.
+    pub site: bool,
     /// The bookmarks bar, when shown (never in full screen).
     pub bar: Option<BarLayout>,
 }
@@ -67,6 +71,8 @@ pub struct ChromeInput<'a> {
     pub star: bool,
     /// Show the zoom chip (the active page isn't at 100 %).
     pub zoom: bool,
+    /// The lock opens the site's info (the active page belongs to a site).
+    pub site: bool,
     /// Show the downloads button (something was downloaded in this run).
     pub downloads: bool,
     /// Show the bookmarks bar.
@@ -110,6 +116,7 @@ pub fn layout(input: &ChromeInput) -> ChromeLayout {
         page,
         fullscreen: input.fullscreen,
         star: input.star,
+        site: input.site,
         bar,
     }
 }
@@ -132,6 +139,9 @@ impl ChromeLayout {
         }
         if t.zoom.is_some_and(|z| z.contains(x, y)) {
             return Some(ChromeHit::Zoom);
+        }
+        if self.site && t.site.contains(x, y) {
+            return Some(ChromeHit::Site);
         }
         if t.downloads.is_some_and(|d| d.contains(x, y)) {
             return Some(ChromeHit::Downloads);
@@ -185,6 +195,7 @@ mod tests {
             resting: 0,
             star: true,
             zoom: false,
+            site: false,
             downloads: false,
             bar: None,
         }
@@ -223,6 +234,7 @@ mod tests {
         // The zoom chip, left of the star (star 988…1016, chip 934…986).
         let zoomed = layout(&ChromeInput {
             zoom: true,
+            site: false,
             ..input(false)
         });
         assert_eq!(zoomed.hit(960.0, 68.0), Some(ChromeHit::Zoom));

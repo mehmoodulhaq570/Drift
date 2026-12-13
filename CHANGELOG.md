@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Privacy section on `drift://settings`. "Clear browsing data" removes history, cookies and site data,
+  cached files and the downloads list for a chosen time range. "Tracking prevention" sets how strictly
+  trackers are blocked: Off, Basic, Balanced (default) or Strict
+  ([ADR 0017](docs/adr/0017-privacy-settings.md)).
+- Site permissions. When a page asks for the camera, microphone, location, notifications, the clipboard or
+  other permissions, a prompt under the address bar asks to Allow or Block; the answer is saved for the site.
+  Click the lock in the address bar to see and change the site's permissions, or use "Site permissions" on
+  `drift://settings` for all sites. A page that starts several downloads by itself now asks first instead of
+  having the later downloads blocked ([ADR 0015](docs/adr/0015-site-permissions.md)).
+- "Ask where to save each file" on `drift://settings`: each download opens the Save dialog first.
+- Downloaded files that can run code (`.exe`, `.msi`, `.bat`, `.ps1` and similar) are saved under a
+  temporary name. When the download ends, the downloads list and `drift://downloads` ask to Keep or Discard
+  it; it can't be opened before. Files not kept by the next start are deleted
+  ([ADR 0016](docs/adr/0016-download-extras.md)).
 - Downloads. A toolbar button shows progress and opens a list of recent downloads with pause, resume,
   cancel and show in folder; click a finished download to open it. `drift://downloads` (Ctrl+J, or
   Downloads in the ⋯ menu) lists all downloads by day with search, remove and clear. Downloads keep
