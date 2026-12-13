@@ -55,6 +55,8 @@ const MAX_STORED_ICON: usize = 16 * 1024;
 /// What the window has to do after a command or event. Applied in order by the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// Start an InPrivate window (another Drift process).
+    OpenInPrivateWindow,
     /// Show the active tab's URL in the address field. Unless `force`, keep what the user types.
     SyncAddress {
         force: bool,
@@ -579,6 +581,7 @@ impl Dispatcher {
             }
             Command::FocusAddressBar => self.effects.push(Effect::EditAddress),
             Command::NewTab => self.open_tab(NEW_TAB_URL.to_owned()),
+            Command::NewInPrivateWindow => self.effects.push(Effect::OpenInPrivateWindow),
             Command::OpenHistory => self.show_internal_page(HISTORY_URL),
             Command::OpenBookmarks => self.show_internal_page(BOOKMARKS_URL),
             Command::OpenSettings => self.show_internal_page(SETTINGS_URL),

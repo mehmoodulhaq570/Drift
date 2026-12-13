@@ -41,6 +41,7 @@ Do not add a dependency without a clear reason; prefer small, well-maintained cr
   `tabs/` knows "a tab", not "an ICoreWebView2Controller".
 - **UI never manages WebView lifecycle directly.** UI emits a `Command`; browser/tabs decide; engine executes.
 - **One shared `ICoreWebView2Environment`** and one user-data folder (`%LOCALAPPDATA%\Drift\User Data`). Never create per-tab environments.
+  An InPrivate window is a second `drift.exe --inprivate` process with its own environment object on the same folder (ADR 0018).
 - **Tab record ≠ live WebView.** A `BrowserTab` can exist with no controller (`NotCreated`, `Discarded`).
 - **UI thread is sacred.** All WebView2 COM calls and callbacks happen on the STA UI thread inside the Win32 message loop. No blocking I/O there; push it to services.
 - **No `unwrap()`/`expect()` in non-test code** except for true invariants, each with a comment explaining why.

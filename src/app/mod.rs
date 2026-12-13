@@ -241,6 +241,11 @@ pub struct Startup {
 fn app_menu(bookmark_bar: bool, zoom: u16) -> Menu {
     Menu::default()
         .item("New tab\tCtrl+T", Command::NewTab, true)
+        .item(
+            "New InPrivate window\tCtrl+Shift+N",
+            Command::NewInPrivateWindow,
+            true,
+        )
         .item("Close tab\tCtrl+W", Command::CloseActiveTab, true)
         .item(
             "Reopen closed tab\tCtrl+Shift+T",
@@ -291,6 +296,14 @@ fn download_folder(settings: &Settings) -> Option<std::path::PathBuf> {
         .or_else(platform::shell::downloads_folder)
 }
 
+/// Whether the chrome is dark: the theme setting, or always for an InPrivate window.
+fn is_dark(settings: &Settings, in_private: bool) -> bool {
+    in_private
+        || settings
+            .theme
+            .is_dark(platform::window::system_uses_dark_mode())
+}
+
 fn start_engine(
     page_host: HWND,
     paths: &DriftPaths,
@@ -305,6 +318,7 @@ fn start_engine(
             host: INTERNAL_HOST.to_owned(),
             folder: paths.pages.clone(),
         }],
+        paths.in_private,
     )?;
     Ok(Box::new(engine))
 }
@@ -324,9 +338,7 @@ impl App {
             "startup: engine started"
         );
         let settings = settings::load_or_create(&paths.settings);
-        let dark = settings
-            .theme
-            .is_dark(platform::window::system_uses_dark_mode());
+        let dark = is_dark(&settings, paths.in_private);
         let mica = platform::window::apply_backdrop(hwnd, dark);
         info!(dark, mica, "window backdrop");
         Ok(Startup {
@@ -364,7 +376,12 @@ impl App {
             Box::new(move || start_engine(page_host, &paths, &sink))
         };
         // The saved tabs are read either way: with "new tab" they are replaced on the first save.
-        let saved = session::load(&paths.session).unwrap_or_default();
+        // An InPrivate window starts empty and never saves its tabs (ADR 0018).
+        let saved = if paths.in_private {
+            Session::default()
+        } else {
+            session::load(&paths.session).unwrap_or_default()
+        };
         let restore = match user_settings.startup {
             StartupPage::Restore => saved,
             StartupPage::NewTab => Session::default(),
@@ -387,6 +404,7 @@ impl App {
         let session_writer = SessionWriter::start(paths.session.clone());
         let services = ServiceWorker::start(
             paths.db.clone(),
+            paths.in_private,
             platform::window::poster(hwnd, message_loop::WM_APP_SERVICE_REPLY),
         );
         let resources = ResourceManager::new(prefs);
@@ -461,7 +479,7 @@ impl App {
     /// The window is visible: write the new-tab page (the engine needs it only once it is
     /// ready, well after this), and start a new-tab page with the address bar focused.
     pub fn on_shown(&mut self) {
-        let html = new_tab_page::render(self.browser.search().template());
+        let html = new_tab_page::render(self.browser.search().template(), self.paths.in_private);
         if let Err(e) = new_tab_page::install(&self.paths.pages, &html) {
             warn!(error = %e, "couldn't write the new-tab page");
         }
@@ -565,6 +583,9 @@ impl App {
 
     /// Hands a snapshot to the session writer when the tabs changed (URL, title, order, ...).
     fn save_session(&mut self) {
+        if self.paths.in_private {
+            return;
+        }
         let session = self.browser.session();
         if session != self.last_session {
             self.session_writer.save(session.clone());
@@ -591,7 +612,19 @@ impl App {
                     self.browser.focus_page();
                 }
             }
-            Effect::WindowTitle(title) => platform::window::set_title(self.hwnd, &title),
+            Effect::WindowTitle(title) => {
+                let title = if self.paths.in_private {
+                    format!("InPrivate - {title}")
+                } else {
+                    title
+                };
+                platform::window::set_title(self.hwnd, &title);
+            }
+            Effect::OpenInPrivateWindow => {
+                if let Err(e) = platform::shell::start_in_private_window() {
+                    warn!(error = %e, "couldn't open an InPrivate window");
+                }
+            }
             Effect::Repaint => {
                 self.sync_animation();
                 self.invalidate_chrome();
@@ -790,6 +823,7 @@ impl App {
             site: !self.editing && self.active_origin().is_some(),
             downloads: !self.browser.downloads().is_empty(),
             bar: self.bar_input(),
+            in_private: self.paths.in_private,
         })
     }
 
@@ -850,10 +884,7 @@ impl App {
 
     /// Light or dark chrome for the theme setting and the Windows setting.
     fn apply_theme(&mut self) {
-        let dark = self
-            .settings
-            .theme
-            .is_dark(platform::window::system_uses_dark_mode());
+        let dark = is_dark(&self.settings, self.paths.in_private);
         if dark != self.dark {
             self.dark = dark;
             self.mica = platform::window::apply_backdrop(self.hwnd, dark);

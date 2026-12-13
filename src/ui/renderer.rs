@@ -104,6 +104,8 @@ struct Fonts {
     chip: TextFormat,
     address: TextFormat,
     zoom: TextFormat,
+    /// The "InPrivate" label: semibold, centered.
+    label: TextFormat,
 }
 
 pub struct ChromeRenderer {
@@ -126,6 +128,7 @@ impl ChromeRenderer {
             chip: text(font::CHIP, Weight::Semibold)?,
             address: text(font::ADDRESS, Weight::Regular)?,
             zoom: canvas.text_format(font::TEXT, font::TAB, Weight::Regular, Align::Center)?,
+            label: canvas.text_format(font::TEXT, font::TAB, Weight::Semibold, Align::Center)?,
         };
         Ok(Self {
             canvas,
@@ -262,6 +265,9 @@ impl Ctx<'_> {
     fn title_bar(&self, layout: &ChromeLayout) {
         let strip = &layout.strip;
         draw_logo(self.f, strip.logo, self.p);
+        if let Some(label) = strip.label {
+            self.in_private_label(label);
+        }
         for slot in &strip.tabs {
             if let Some(tab) = self.state.tabs.iter().find(|t| t.id == slot.id) {
                 self.tab(slot, tab);
@@ -668,6 +674,14 @@ impl Ctx<'_> {
             t.edit.height,
         );
         f.text(shown.rest, &self.fonts.address, rest, secondary);
+    }
+
+    /// "InPrivate" before the tabs of an InPrivate window, in `accent.soft` like the memory pill.
+    fn in_private_label(&self, r: RectF) {
+        let (f, p) = (self.f, self.p);
+        f.fill_rounded(r, r.height / 2.0, p.accent_soft);
+        let ink = p.accent_on_soft.faded(self.dim);
+        f.text("InPrivate", &self.fonts.label, r, ink);
     }
 
     /// "N sleeping" in `accent.soft` (tokens.md §8).

@@ -102,6 +102,8 @@
     background: var(--text); color: var(--page); box-shadow: 0 8px 24px rgba(0,0,0,0.2);
   }
   .toast[hidden] { display: none; }
+  .private-note { margin: 0 0 24px; padding: 12px 16px; border-radius: 12px; background: var(--tile); color: var(--text2); }
+  .private-note[hidden] { display: none; }
   #status { color: var(--text2); text-align: center; padding: 48px 0; margin: 0; }
   #status[hidden], #content[hidden] { display: none; }
   @media (max-width: 640px) { body { padding: 24px 16px; } }
@@ -110,6 +112,7 @@
 </head>
 <body>
   <h1>Settings</h1>
+  <p class="private-note" id="private-note" hidden>This is an InPrivate window. Changes here apply to this window only and aren't saved.</p>
   <p id="status" aria-live="polite">Loading…</p>
   <div id="content" hidden>
     <section aria-labelledby="h-startup">
@@ -302,6 +305,7 @@
     for (const r of document.querySelectorAll('input[name=startup]')) r.checked = r.value === s.startup;
     for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === s.mode;
     for (const b of $('theme').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.value === s.theme));
+    $('private-note').hidden = !s.inPrivate;
     $('searchEngine').value = s.searchEngine;
     $('trackingPrevention').value = s.trackingPrevention;
     $('tracking-hint').textContent = TRACKING_HINTS[s.trackingPrevention] || '';

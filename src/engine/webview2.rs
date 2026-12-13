@@ -152,7 +152,13 @@ struct Context {
 pub struct WebView2Engine {
     parent: HWND,
     ctx: Context,
+    /// Views use the in-memory InPrivate profile (ADR 0018).
+    in_private: bool,
 }
+
+/// The engine profile of InPrivate windows: kept in memory and dropped when its last view closes.
+/// Every InPrivate window shares it, as in other browsers.
+const IN_PRIVATE_PROFILE: &str = "InPrivate";
 
 /// Version of the installed WebView2 Runtime, or `None` if it is missing.
 pub fn runtime_version() -> Option<String> {
@@ -167,13 +173,14 @@ pub fn runtime_version() -> Option<String> {
 
 impl WebView2Engine {
     /// Starts creating the shared environment; completes with `Ready` or `StartFailed`.
-    /// Views are created as children of `parent`.
+    /// Views are created as children of `parent`, in the InPrivate profile if `in_private`.
     pub fn start(
         parent: HWND,
         user_data: &Path,
         sink: EventSink,
         key_filter: KeyFilter,
         hosts: Vec<VirtualHost>,
+        in_private: bool,
     ) -> std::result::Result<Self, EngineError> {
         let shared = Rc::new(RefCell::new(Shared::default()));
         let options: ICoreWebView2EnvironmentOptions =
@@ -208,6 +215,7 @@ impl WebView2Engine {
                 shared,
                 hosts: hosts.into(),
             },
+            in_private,
         })
     }
 
@@ -809,8 +817,20 @@ impl WebView2Engine {
                 Ok(())
             },
         ));
-        // SAFETY: UI-thread call; completion arrives through the message loop.
-        if let Err(e) = unsafe { env.CreateCoreWebView2Controller(self.parent, &handler) } {
+        // SAFETY: UI-thread calls; completion arrives through the message loop.
+        let created = unsafe {
+            if self.in_private {
+                env.cast::<ICoreWebView2Environment10>().and_then(|env| {
+                    let options = env.CreateCoreWebView2ControllerOptions()?;
+                    options.SetProfileName(&HSTRING::from(IN_PRIVATE_PROFILE))?;
+                    options.SetIsInPrivateModeEnabled(true)?;
+                    env.CreateCoreWebView2ControllerWithOptions(self.parent, &options, &handler)
+                })
+            } else {
+                env.CreateCoreWebView2Controller(self.parent, &handler)
+            }
+        };
+        if let Err(e) = created {
             let popup = popup.borrow_mut().take();
             if let Some(popup) = popup {
                 popup.cancel();

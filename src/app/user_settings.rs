@@ -21,7 +21,7 @@ impl App {
                 let folder = download_folder(&self.settings)
                     .map(|f| f.display().to_string())
                     .unwrap_or_default();
-                settings_page::settings_json(&self.settings, &folder)
+                settings_page::settings_json(&self.settings, &folder, self.paths.in_private)
             }
             SettingsPost::Rejected => settings_page::rejected_json().to_owned(),
             SettingsPost::Cleared { ok } => settings_page::cleared_json(ok).to_owned(),
@@ -44,10 +44,14 @@ impl App {
         if new != self.settings {
             let old = std::mem::replace(&mut self.settings, new);
             self.apply_settings(&old);
-            self.services.send(Job::SaveSettings {
-                path: self.paths.settings.clone(),
-                settings: Box::new(self.settings.clone()),
-            });
+            // An InPrivate window's changes last until it closes (ADR 0018): settings.toml is
+            // the normal window's, and it would write over them anyway.
+            if !self.paths.in_private {
+                self.services.send(Job::SaveSettings {
+                    path: self.paths.settings.clone(),
+                    settings: Box::new(self.settings.clone()),
+                });
+            }
         }
         let pages: Vec<TabId> = self
             .browser
@@ -103,7 +107,7 @@ impl App {
             // New-tab pages opened from now on search there too (the worker writes the file).
             self.services.send(Job::WritePage {
                 path: self.paths.pages.join(new_tab_page::FILE_NAME),
-                html: new_tab_page::render(engine.template()),
+                html: new_tab_page::render(engine.template(), self.paths.in_private),
             });
             self.browser.set_search(engine);
         }

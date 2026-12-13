@@ -52,8 +52,12 @@
   `test_privacy.py seed` then `clear` (separate launches) 12/12.
 
 ## Next: start here
-Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅. Left: InPrivate, which needs
-its own plan first (second window, non-persistent profile). Nothing of this plan is committed yet.
+Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅. Merged to main as PR #2
+(2026-12-13).
+- InPrivate done on branch `inprivate` (2026-12-13, not committed, ADR 0018): `drift.exe --inprivate`
+  process, `IN_PRIVATE_PROFILE` controller options, `db::open_private` (in-memory db, file `bookmarks`
+  attached), no session/settings writes, `inprivate-pages`, dark chrome + label. Real app:
+  `test_inprivate.py` 17/17, then `scan_inprivate.py` after all Drift processes exit.
 
 Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.
@@ -73,6 +77,8 @@ sync, keyboard focus on bar items, icons in bar folder menus.
 - Test profile `settings.toml`: TOML single-quoted strings don't unescape, so write paths with single
   backslashes there (`'C:\x\pdl'` broke every download with a file error).
 - Site popup clicks: post WM_LBUTTONUP to the `DriftSitePopup` window at client DIPs × DPI scale.
+- Shortcuts can't be sent through DevTools (WebView2 accelerators don't see them): `test_inprivate.py`
+  uses SendInput only after checking Drift's window is in front.
 - Save dialog: the name box is the visible `Edit` with control id 1001. WM_SETTEXT is ignored; select all
   (EM_SETSEL) and send WM_CHAR per character, then BM_CLICK the `Button` with id 1.
 - Real-app checks use a separate profile: set `LOCALAPPDATA` to a scratch folder before starting

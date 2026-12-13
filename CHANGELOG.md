@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- InPrivate windows: "New InPrivate window" in the ⋯ menu or Ctrl+Shift+N. Nothing from the window's
+  browsing (history, cookies, cache, site data, open tabs) is kept after it closes. Downloaded files and
+  new bookmarks are kept. The window has dark chrome and an "InPrivate" label
+  ([ADR 0018](docs/adr/0018-inprivate-windows.md)).
 - Privacy section on `drift://settings`. "Clear browsing data" removes history, cookies and site data,
   cached files and the downloads list for a chosen time range. "Tracking prevention" sets how strictly
   trackers are blocked: Off, Basic, Balanced (default) or Strict
