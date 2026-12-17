@@ -1,7 +1,8 @@
 //! The popup under the site chip in the address pill (ADR 0015): a site's permission prompt
 //! ("a.test wants to … Block / Allow"), or the site's info after a click on the lock, with its
 //! permissions. Drawn with Direct2D like the downloads flyout; it never takes the keyboard and
-//! the app decides what a click does. Layout and hit testing are pure.
+//! the app decides what a click does. Layout and hit testing are pure. After a crash it shows a
+//! short note instead, with Restore when the tabs weren't restored (ADR 0019).
 
 use windows::{Win32::Foundation::HWND, core::Result};
 
@@ -46,6 +47,11 @@ pub enum Content {
         secure: bool,
         permissions: Vec<(PermissionKind, PermissionState)>,
     },
+    /// Drift didn't close properly last time.
+    Crash {
+        /// The tabs weren't restored: a Restore button.
+        offer_restore: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +65,8 @@ pub enum PopupHit {
     Forget(PermissionKind),
     ResetAll,
     Settings,
+    /// Restore in the crash note.
+    Restore,
 }
 
 pub fn height(content: &Content) -> f32 {
@@ -69,7 +77,16 @@ pub fn height(content: &Content) -> f32 {
         Content::Info { permissions, .. } => {
             HEADER + LINE + 8.0 + permissions.len().max(1) as f32 * ROW + FOOTER
         }
+        Content::Crash { offer_restore } => {
+            HEADER + LINE + if *offer_restore { 16.0 + BUTTON_H } else { 0.0 } + PADDING
+        }
     }
+}
+
+/// Restore, at the bottom right of the crash note.
+fn restore_button() -> RectF {
+    let y = HEADER + LINE + 16.0;
+    RectF::new(WIDTH - PADDING - BUTTON_W, y, BUTTON_W, BUTTON_H)
 }
 
 fn close_rect() -> RectF {
@@ -121,6 +138,9 @@ pub fn hit(content: &Content, x: f32, y: f32) -> Option<PopupHit> {
         return Some(PopupHit::Close);
     }
     match content {
+        Content::Crash { offer_restore } => {
+            (*offer_restore && restore_button().contains(x, y)).then_some(PopupHit::Restore)
+        }
         Content::Prompt { kinds, .. } => {
             let (block, allow) = prompt_buttons(kinds.len());
             if allow.contains(x, y) {
@@ -258,6 +278,33 @@ impl SitePopup {
             icons::draw(f, Icon::Close, close.inset(8.0), p.icon);
             let title = RectF::new(PADDING, 8.0, close.x - PADDING - 4.0, HEADER - 8.0);
             match content {
+                Content::Crash { offer_restore } => {
+                    f.text(
+                        "Drift didn't close properly",
+                        &fonts.title,
+                        title,
+                        p.text_primary,
+                    );
+                    let line = if *offer_restore {
+                        "Restore the tabs you had open?"
+                    } else {
+                        "Your tabs have been restored."
+                    };
+                    f.text(
+                        line,
+                        &fonts.text,
+                        RectF::new(PADDING, HEADER, WIDTH - 2.0 * PADDING, LINE),
+                        p.text_secondary,
+                    );
+                    if *offer_restore {
+                        let restore = restore_button();
+                        f.fill_rounded(restore, BUTTON_H / 2.0, p.accent);
+                        if hover == Some(PopupHit::Restore) {
+                            f.fill_rounded(restore, BUTTON_H / 2.0, p.hover);
+                        }
+                        f.text("Restore", &fonts.button, restore, p.input);
+                    }
+                }
                 Content::Prompt { site, kinds } => {
                     f.text(
                         &format!("{site} wants to"),
@@ -402,6 +449,25 @@ mod tests {
         let (x, y) = center(close_rect());
         assert_eq!(hit(&content, x, y), Some(PopupHit::Close));
         assert_eq!(hit(&content, 20.0, HEADER + 5.0), None);
+    }
+
+    #[test]
+    fn crash_note_has_restore_only_when_offered() {
+        let offer = Content::Crash {
+            offer_restore: true,
+        };
+        let restore = restore_button();
+        assert!(restore.bottom() < height(&offer));
+        let (x, y) = center(restore);
+        assert_eq!(hit(&offer, x, y), Some(PopupHit::Restore));
+        let (x, y) = center(close_rect());
+        assert_eq!(hit(&offer, x, y), Some(PopupHit::Close));
+        let note = Content::Crash {
+            offer_restore: false,
+        };
+        assert!(height(&note) <= restore.y);
+        let (x, y) = center(restore);
+        assert_eq!(hit(&note, x, y), None);
     }
 
     #[test]

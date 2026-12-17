@@ -48,6 +48,8 @@ fn main() -> ExitCode {
         pid = std::process::id(),
         "Drift starting"
     );
+    // Before anything else can panic (ADR 0019).
+    let crashed = app::crash::begin(&paths);
 
     // `drift.exe <url or search>` opens that in a new tab after restoring the session.
     let open_url = args
@@ -55,7 +57,10 @@ fn main() -> ExitCode {
         .and_then(|arg| navigation::resolve(&arg, &SearchEngine::GOOGLE).ok())
         .map(|r| r.into_url());
 
-    match app::run(paths, started, open_url) {
+    let result = app::run(paths, started, open_url, crashed);
+    // A failed start is reported and ends on purpose; only a crash leaves the marker.
+    app::crash::clean_exit();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!(error = %e, "startup failed");

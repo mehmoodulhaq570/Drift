@@ -78,7 +78,8 @@ Drift restarts its engine and reloads the page.
 - **Some tabs never sleep:** the tab you're on, tabs that are loading, tabs playing audio (even muted) and
   pinned tabs.
 - **Your tabs come back.** Drift saves your tabs on every change, so they return after a restart — or after a
-  crash. Only the tab you were on loads at startup; the others load when you open them.
+  crash. Only the tab you were on loads at startup; the others load when you open them. After a crash, a
+  note under the address bar says so; with the startup setting "New tab" it offers to restore your tabs.
 - How soon tabs sleep depends on the resource mode and on memory pressure (Balanced: 10 minutes, 1 minute when
   memory is tight — [ADR 0005](docs/adr/0005-resource-modes.md)).
 
@@ -93,6 +94,7 @@ Everything lives in `%LOCALAPPDATA%\Drift\`:
 | `session.toml` | Your open tabs, saved on every change and restored at startup |
 | `User Data\` | WebView2 profile: cookies, cache, site storage |
 | `pages\` | Drift's internal pages (the new-tab page) |
+| `crashes\` | Crash dumps (last 5) and run markers; dumps stay on this computer |
 | `logs\drift-YYYY-MM-DD.log` | Daily logs, last 7 kept. Set `DRIFT_LOG=debug` for more detail |
 
 Choose a resource mode in `settings.toml`:

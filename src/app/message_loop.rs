@@ -59,7 +59,12 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-pub fn run(paths: DriftPaths, started: Instant, open_url: Option<String>) -> Result<(), AppError> {
+pub fn run(
+    paths: DriftPaths,
+    started: Instant,
+    open_url: Option<String>,
+    crashed: bool,
+) -> Result<(), AppError> {
     platform::enable_per_monitor_dpi();
     let _com = ComApartment::init_ui_thread()?;
     let hwnd = platform::window::create_main_window(w!("DriftMainWindow"), "Drift", Some(wndproc))?;
@@ -75,7 +80,7 @@ pub fn run(paths: DriftPaths, started: Instant, open_url: Option<String>) -> Res
     platform::window::frame_changed(hwnd);
     platform::window::show(hwnd);
     info!(ms = started.elapsed().as_millis(), "window shown");
-    let app = App::new(hwnd, paths, started, open_url, startup).inspect_err(|_| {
+    let app = App::new(hwnd, paths, started, open_url, crashed, startup).inspect_err(|_| {
         platform::window::destroy(hwnd);
     })?;
     APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -459,6 +464,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_CLOSE => {
             with_app(App::shutdown);
             platform::window::destroy(hwnd);
+            LRESULT(0)
+        }
+        // Windows is shutting down or signing out and may end Drift once this returns: save
+        // everything and drop the marker now, so the next start isn't taken for a crash.
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION if wparam.0 != 0 => {
+            info!("Windows is ending the session");
+            with_app(App::shutdown);
+            // Dropping the app flushes the session writer and the service worker.
+            APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut app| app.take()));
+            super::crash::clean_exit();
             LRESULT(0)
         }
         WM_DESTROY => {

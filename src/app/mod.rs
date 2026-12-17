@@ -2,6 +2,7 @@
 //! engine events to the [`Dispatcher`] and applies the [`Effect`]s it reports.
 
 mod bookmarks;
+pub mod crash;
 mod downloads;
 pub mod logging;
 mod message_loop;
@@ -29,6 +30,7 @@ pub use message_loop::run;
 use crate::{
     browser::{
         commands::Command,
+        crash::{self as crash_plan, CrashNotice},
         dispatcher::{Dispatcher, Effect},
         navigation::SearchEngine,
         shortcuts,
@@ -38,7 +40,7 @@ use crate::{
         webview2::{self, VirtualHost, WebView2Engine},
     },
     models::{
-        EngineProcess, KeyChord, ProcessKind, Rect, Session, Startup as StartupPage, TabId,
+        EngineProcess, KeyChord, ProcessKind, Rect, Session, TabId,
         zoom::{DEFAULT_PERCENT, MAX_PERCENT, MIN_PERCENT},
     },
     performance::{
@@ -216,6 +218,10 @@ pub struct App {
     site_info: Option<TabId>,
     omnibox: omnibox::Omnibox,
     last_session: Session,
+    /// The note after an unclean exit, until dismissed (ADR 0019).
+    crash_notice: Option<CrashNotice>,
+    /// The tabs of the run that crashed, for the note's Restore button.
+    crashed_session: Option<Session>,
     started: Instant,
     /// Kept whole so a change (the bookmarks bar) can be saved.
     settings: Settings,
@@ -358,6 +364,7 @@ impl App {
         paths: DriftPaths,
         started: Instant,
         open_url: Option<String>,
+        crashed: bool,
         startup: Startup,
     ) -> Result<Self, AppError> {
         let step = |what: &str| debug!(ms = started.elapsed().as_millis(), "startup: {what}");
@@ -382,9 +389,12 @@ impl App {
         } else {
             session::load(&paths.session).unwrap_or_default()
         };
-        let restore = match user_settings.startup {
-            StartupPage::Restore => saved,
-            StartupPage::NewTab => Session::default(),
+        // After a crash the window says so, and offers the tabs if they weren't restored.
+        let plan = crash_plan::startup_plan(user_settings.startup, crashed, !saved.tabs.is_empty());
+        let (restore, crashed_session) = if plan.restore {
+            (saved, None)
+        } else {
+            (Session::default(), plan.notice.map(|_| saved))
         };
         let last_session = restore.clone();
         let mut browser = Dispatcher::new(
@@ -467,6 +477,8 @@ impl App {
             site_info: None,
             omnibox: omnibox::Omnibox::default(),
             last_session,
+            crash_notice: plan.notice,
+            crashed_session,
             started,
             settings: user_settings,
             bar_chips: Vec::new(),
@@ -1359,6 +1371,9 @@ impl App {
                 .execute(Command::SelectTab(arg.max(0) as usize)),
             4 => self.browser.apply_to_background(TabAction::ReduceMemory),
             5 => self.policy_paused = false,
+            // Crash handling checks (ADR 0019).
+            6 => panic!("developer command: forced panic"),
+            7 => platform::crash::dev_raise_exception(),
             _ => return,
         }
         self.apply_effects();

@@ -3,6 +3,7 @@
 
 pub mod canvas;
 pub mod clock;
+pub mod crash;
 pub mod keyboard;
 pub mod paths;
 pub mod process;

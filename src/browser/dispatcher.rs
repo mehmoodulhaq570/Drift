@@ -12,6 +12,7 @@ use tracing::{debug, error, info, warn};
 use super::{
     bookmarks_page,
     commands::Command,
+    crash::{MAX_ENGINE_RESTARTS, RESTART_WINDOW, RestartBudget},
     downloads::{Download, Downloads},
     downloads_page,
     error_page::{self, ErrorPage},
@@ -139,6 +140,26 @@ pub enum BookmarksPost {
     Rejected,
 }
 
+/// Opens the saved tabs of `session` (records only, nothing loads) after the open ones.
+fn open_saved(tabs: &mut TabManager, session: &Session) -> Vec<TabId> {
+    session
+        .tabs
+        .iter()
+        .filter(|t| !t.url.is_empty())
+        .map(|saved| {
+            let id = tabs.open(saved.url.clone());
+            if let Some(tab) = tabs.get_mut(id) {
+                tab.title = saved.title.clone();
+                tab.muted = saved.muted;
+            }
+            if saved.pinned {
+                tabs.set_pinned(id, true);
+            }
+            id
+        })
+        .collect()
+}
+
 /// Starts a fresh engine after the old one's browser process died.
 pub type EngineFactory = Box<dyn FnMut() -> Result<Box<dyn Engine>, EngineError>>;
 
@@ -166,6 +187,8 @@ pub struct Dispatcher {
     permissions: Permissions,
     /// The settings page waiting for "Clear browsing data" to finish.
     clearing: Option<TabId>,
+    /// Recent engine restarts; too many stop Drift (ADR 0019).
+    restarts: RestartBudget,
 }
 
 impl Dispatcher {
@@ -180,22 +203,7 @@ impl Dispatcher {
         started: Instant,
     ) -> Self {
         let mut tabs = TabManager::new();
-        let restored: Vec<TabId> = session
-            .tabs
-            .iter()
-            .filter(|t| !t.url.is_empty())
-            .map(|saved| {
-                let id = tabs.open(saved.url.clone());
-                if let Some(tab) = tabs.get_mut(id) {
-                    tab.title = saved.title.clone();
-                    tab.muted = saved.muted;
-                }
-                if saved.pinned {
-                    tabs.set_pinned(id, true);
-                }
-                id
-            })
-            .collect();
+        let restored = open_saved(&mut tabs, &session);
         if !restored.is_empty() {
             info!(tabs = restored.len(), "session restored");
         }
@@ -230,10 +238,31 @@ impl Dispatcher {
             downloads: Downloads::default(),
             permissions: Permissions::default(),
             clearing: None,
+            restarts: RestartBudget::default(),
         };
         dispatcher.effects.push(Effect::SyncAddress { force: true });
         dispatcher.sync_window_title();
         dispatcher
+    }
+
+    /// Opens the tabs of `session` after the ones open now ("Restore" after a crash, ADR 0019)
+    /// and switches to its active tab. A lone new-tab page is replaced.
+    pub fn restore_session(&mut self, session: &Session) {
+        let placeholder = match self.tabs.active() {
+            Some(t) if self.tabs.len() == 1 && t.is_new_tab_page() => Some(t.id),
+            _ => None,
+        };
+        let opened = open_saved(&mut self.tabs, session);
+        let Some(&target) = opened.get(session.active).or(opened.last()) else {
+            return;
+        };
+        info!(tabs = opened.len(), "session restored on request");
+        self.activate_tab(target);
+        if let Some(id) = placeholder {
+            self.close_tab(id);
+        }
+        self.effects.push(Effect::SyncAddress { force: true });
+        self.effects.push(Effect::Repaint);
     }
 
     pub fn tabs(&self) -> &TabManager {
@@ -1871,6 +1900,16 @@ impl Dispatcher {
     }
 
     fn restart_engine(&mut self) {
+        if !self.restarts.try_restart(Instant::now()) {
+            self.engine.close_all();
+            self.fatal(format!(
+                "Drift's web engine stopped {} times in {} minutes, so Drift is closing. \
+                 Your tabs will be restored when you start Drift again.",
+                MAX_ENGINE_RESTARTS + 1,
+                RESTART_WINDOW.as_secs() / 60
+            ));
+            return;
+        }
         warn!("WebView2 browser process exited; restarting the engine");
         self.engine.close_all();
         match (self.restart_engine)() {
@@ -2424,6 +2463,25 @@ mod tests {
     }
 
     #[test]
+    fn an_engine_that_keeps_dying_closes_drift() {
+        let (mut d, _engine) = running();
+        for _ in 0..MAX_ENGINE_RESTARTS {
+            d.handle(EngineEvent::BrowserProcessExited);
+            assert!(
+                !d.take_effects()
+                    .iter()
+                    .any(|e| matches!(e, Effect::Fatal(_)))
+            );
+        }
+        d.handle(EngineEvent::BrowserProcessExited);
+        assert!(
+            d.take_effects()
+                .iter()
+                .any(|e| matches!(e, Effect::Fatal(m) if m.contains("4 times in 2 minutes")))
+        );
+    }
+
+    #[test]
     fn engine_restart_recreates_the_active_view_and_reloads() {
         let (mut d, engine) = running();
         d.handle(EngineEvent::NavigationStarting {
@@ -2728,6 +2786,31 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn restore_on_request_replaces_a_lone_new_tab_page() {
+        let (mut d, engine) = restoring(Session::default(), None);
+        assert!(d.tabs().active().is_some_and(|t| t.is_new_tab_page()));
+        engine.take_calls();
+        d.restore_session(&saved(3, 1));
+        assert_eq!(d.tabs().len(), 3);
+        let tab = d.tabs().active().unwrap();
+        assert_eq!(tab.url, "https://1.test/");
+        assert!(tab.muted);
+        assert!(d.tabs().iter().all(|t| !t.is_new_tab_page()));
+    }
+
+    #[test]
+    fn restore_on_request_keeps_tabs_already_open() {
+        let (mut d, _engine) = restoring(Session::default(), Some("https://kept.test/"));
+        d.restore_session(&saved(2, 0));
+        assert_eq!(d.tabs().len(), 3);
+        assert_eq!(d.tabs().iter().next().unwrap().url, "https://kept.test/");
+        assert_eq!(d.tabs().active().unwrap().url, "https://0.test/");
+        // Nothing saved: nothing changes.
+        d.restore_session(&Session::default());
+        assert_eq!(d.tabs().len(), 3);
     }
 
     #[test]

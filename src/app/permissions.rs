@@ -1,11 +1,12 @@
 //! Site permissions in the window (ADR 0015): the popup under the address pill (a permission
 //! prompt, or the site's info after a click on the lock) and the list on `drift://settings`.
+//! The same popup shows the note after a crash (ADR 0019).
 
 use tracing::debug;
 
 use super::App;
 use crate::{
-    browser::commands::Command,
+    browser::{commands::Command, crash::CrashNotice},
     models::{TabId, origin_label, origin_of},
     tabs::manager::SETTINGS_URL,
     ui::{
@@ -47,11 +48,31 @@ impl App {
                     .unwrap_or_default(),
             });
         }
-        let prompt = self.browser.active_prompt()?;
-        Some(Content::Prompt {
-            site: origin_label(&prompt.origin).to_owned(),
-            kinds: prompt.kinds.clone(),
+        if let Some(prompt) = self.browser.active_prompt() {
+            return Some(Content::Prompt {
+                site: origin_label(&prompt.origin).to_owned(),
+                kinds: prompt.kinds.clone(),
+            });
+        }
+        self.crash_notice.map(|notice| Content::Crash {
+            offer_restore: notice == CrashNotice::OfferRestore,
         })
+    }
+
+    /// The crash note's Restore button: the tabs of the run that crashed open (ADR 0019).
+    fn restore_crashed_session(&mut self) {
+        self.crash_notice = None;
+        if let Some(session) = self.crashed_session.take() {
+            self.browser.restore_session(&session);
+            self.apply_effects();
+        }
+        self.sync_site_popup();
+    }
+
+    fn dismiss_crash_notice(&mut self) {
+        self.crash_notice = None;
+        self.crashed_session = None;
+        self.sync_site_popup();
     }
 
     /// Shows, moves or hides the popup to match the active tab. Cheap when nothing changed.
@@ -97,6 +118,13 @@ impl App {
         let Some(target) = target.filter(|_| click) else {
             return;
         };
+        if matches!(content, Content::Crash { .. }) {
+            match target {
+                PopupHit::Restore => self.restore_crashed_session(),
+                _ => self.dismiss_crash_notice(),
+            }
+            return;
+        }
         let info = matches!(content, Content::Info { .. });
         let origin = self.active_origin();
         let command = match (target, origin) {
@@ -122,7 +150,8 @@ impl App {
                 self.site_info = None;
                 Command::OpenSettings
             }
-            (PopupHit::Set(..) | PopupHit::Forget(_) | PopupHit::ResetAll, None) => return,
+            (PopupHit::Set(..) | PopupHit::Forget(_) | PopupHit::ResetAll, None)
+            | (PopupHit::Restore, _) => return,
         };
         self.execute(command);
     }

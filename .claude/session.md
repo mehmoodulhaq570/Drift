@@ -59,8 +59,15 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   attached), no session/settings writes, `inprivate-pages`, dark chrome + label. Real app:
   `test_inprivate.py` 17/17, then `scan_inprivate.py` after all Drift processes exit.
 
-- Released 0.5.0 (2026-12-18): tag `v0.5.0` on main, not pushed. Next: 1.0, step 1 crash handling
-  (plan given 2026-12-18, waiting for go-ahead).
+- Released 0.5.0 (2026-12-18): tag `v0.5.0`, pushed with main.
+
+## 1.0 (order: crash handling → installer → first run → accessibility → release basics → release checks)
+- Step 1 crash handling done (2026-12-18, branch `1.0-crash`, ADR 0019): run marker `crashes\running-<pid>`,
+  panic hook (log + backtrace), minidumps (first per run, keep 5; none InPrivate), unhandled-exception
+  filter, note in the site popup (Restored / Restore offer), WM_ENDSESSION clean exit, engine restart limit
+  (3 in 2 min). Real app: `%TEMP%\claude\crashtest\test_crash.py` 30/30 (dev commands 6 panic, 7 exception).
+  Not checked: reading a dump in WinDbg against drift.pdb (no debugger installed).
+- Next: step 2 installer (ADR first: MSIX vs WiX MSI).
 
 Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.
