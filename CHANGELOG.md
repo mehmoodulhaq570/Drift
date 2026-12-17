@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-18 — Services
+
 ### Added
 - InPrivate windows: "New InPrivate window" in the ⋯ menu or Ctrl+Shift+N. Nothing from the window's
   browsing (history, cookies, cache, site data, open tabs) is kept after it closes. Downloaded files and
@@ -243,6 +245,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CI on Windows: format, clippy, tests, release build.
 
 [Unreleased]: #unreleased
+[0.5.0]: #050--2026-12-18--services
 [0.4.0]: #040--2026-12-12--adaptive-memory--performance
 [0.3.0]: #030--2026-11-04--tab-management
 [0.2.0]: #020--2026-11-03--native-browser-ui

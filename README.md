@@ -6,9 +6,10 @@ Drift uses Microsoft WebView2 (Chromium) to render web pages and builds everythi
 navigation, tabs, storage, privacy controls and — its main focus — **adaptive memory management** that keeps
 the tab you're using fast while putting the tabs you're not using to sleep.
 
-> **Status: early development (v0.4.0).** Drift has its designed interface (tabs in the title bar, toolbar,
-> address pill, floating page card, new-tab page), puts background tabs to sleep, and restores your tabs after
-> a restart or a crash. Next: history, bookmarks, downloads and a settings page — see [Roadmap](#roadmap).
+> **Status: early development (v0.5.0).** Drift has its designed interface, puts background tabs to sleep,
+> restores your tabs after a restart or a crash, and has history, bookmarks, downloads, site permissions,
+> privacy controls, InPrivate windows and a settings page. Next: the 1.0 release (installer, crash handling,
+> accessibility) — see [Roadmap](#roadmap).
 
 ## Why Drift
 
@@ -38,7 +39,7 @@ cargo run -- "rust ownership"  # or a search
 cargo build --release          # optimized build: target/release/drift.exe
 ```
 
-## Using Drift (v0.4)
+## Using Drift (v0.5)
 
 | Action | Shortcut |
 |---|---|
@@ -56,6 +57,11 @@ cargo build --release          # optimized build: target/release/drift.exe
 | Full screen | F11 |
 | App menu | Alt+F (or ⋯) |
 | Move through the toolbar | Tab / Shift+Tab, then Enter or Space |
+| History / downloads | Ctrl+H / Ctrl+J |
+| Bookmark this page / bookmarks bar / bookmarks manager | Ctrl+D / Ctrl+Shift+B / Ctrl+Shift+O |
+| Find on page / print | Ctrl+F / Ctrl+P |
+| Zoom in / out / reset | Ctrl++ / Ctrl+- / Ctrl+0 (saved per site) |
+| New InPrivate window | Ctrl+Shift+N |
 
 Links that open a new window (`target=_blank`, `window.open`) open as a tab next to the page that opened them.
 Drift follows the Windows light/dark setting.
@@ -82,7 +88,8 @@ Everything lives in `%LOCALAPPDATA%\Drift\`:
 
 | Path | Contents |
 |---|---|
-| `settings.toml` | Preferences — edit while Drift is closed (a settings page comes in v0.5) |
+| `settings.toml` | Preferences — change them on `drift://settings` (⋯ → Settings) |
+| `drift.db` | History, bookmarks, downloads list, site permissions and zoom levels (SQLite) |
 | `session.toml` | Your open tabs, saved on every change and restored at startup |
 | `User Data\` | WebView2 profile: cookies, cache, site storage |
 | `pages\` | Drift's internal pages (the new-tab page) |
@@ -150,9 +157,9 @@ and pauses the automatic policy, so benchmarks control the tab states themselves
 | 0.1 | Engine Host: window, WebView2, navigation, errors, clean shutdown | Done |
 | 0.2 | Native UI: custom title bar, tab pills, toolbar, address bar, multiple tabs | Done |
 | 0.3 | Tab management: sleeping, discarding, session restore, pinned tabs | Done |
-| **0.4** | **Memory performance: tuned policies, `drift://performance`, Chrome/Edge comparison** | **Done** |
-| 0.5 | Services: history, bookmarks, downloads, permissions, privacy, settings page | Next |
-| 1.0 | Release: installer, default browser, crash handling, accessibility | Planned |
+| 0.4 | Memory performance: tuned policies, `drift://performance`, Chrome/Edge comparison | Done |
+| **0.5** | **Services: history, bookmarks, downloads, permissions, privacy, settings page, InPrivate** | **Done** |
+| 1.0 | Release: installer, default browser, crash handling, accessibility | Next |
 
 Details and acceptance criteria: [ARCHITECTURE.md §18](docs/ARCHITECTURE.md#18-mvp-roadmap).
 Release notes: [CHANGELOG.md](CHANGELOG.md).

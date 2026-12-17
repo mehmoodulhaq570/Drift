@@ -59,6 +59,9 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   attached), no session/settings writes, `inprivate-pages`, dark chrome + label. Real app:
   `test_inprivate.py` 17/17, then `scan_inprivate.py` after all Drift processes exit.
 
+- Released 0.5.0 (2026-12-18): tag `v0.5.0` on main, not pushed. Next: 1.0, step 1 crash handling
+  (plan given 2026-12-18, waiting for go-ahead).
+
 Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.
 
