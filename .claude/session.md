@@ -54,7 +54,7 @@
 ## Next: start here
 Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅. Merged to main as PR #2
 (2026-12-13).
-- InPrivate done on branch `inprivate` (2026-12-13, not committed, ADR 0018): `drift.exe --inprivate`
+- InPrivate done (2026-12-13, ADR 0018, merged to main as PR #3): `drift.exe --inprivate`
   process, `IN_PRIVATE_PROFILE` controller options, `db::open_private` (in-memory db, file `bookmarks`
   attached), no session/settings writes, `inprivate-pages`, dark chrome + label. Real app:
   `test_inprivate.py` 17/17, then `scan_inprivate.py` after all Drift processes exit.
