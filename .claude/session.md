@@ -66,7 +66,18 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   panic hook (log + backtrace), minidumps (first per run, keep 5; none InPrivate), unhandled-exception
   filter, note in the site popup (Restored / Restore offer), WM_ENDSESSION clean exit, engine restart limit
   (3 in 2 min). Real app: `%TEMP%\claude\crashtest\test_crash.py` 30/30 (dev commands 6 panic, 7 exception).
-  Not checked: reading a dump in WinDbg against drift.pdb (no debugger installed).
+- Dumps checked in cdb (2026-12-18, WinDbg from winget, `cdb.exe` in its `amd64` folder): debug and
+  release dumps (panic + exception) give Drift frames, inline frames and `file.rs @ line` with the
+  matching `drift.pdb`. Panic dumps have no exception context (not an SEH exception); the panic is on
+  thread 0's stack under `dump_from_helper`. **Release step: keep each release's `drift.pdb`**, a dump
+  is unreadable without the exact matching pdb. Script: `crashtest\release_dumps.py`.
+- test_crash.py fixes: the note only shows while Drift is the active window (`site_popup_content`), and
+  a launched Drift doesn't always get the foreground, so the test sends WM_ACTIVATE first; the fatal
+  engine step now polls up to 30 s. 30/30 again.
+- DPI change checked on one monitor (2026-12-18): `crashtest\dpi_scale.py` changes the monitor scale
+  125 → 150 → 175 → 125% (DisplayConfigSetDeviceInfo, restores the original) while Drift runs. DPI
+  follows (120/144/168), window keeps 1152×592 DIP, page area 92 DIP from the top at every scale,
+  175% screenshot sharp. **Still not checked: two physical monitors** (drag across, different DPIs).
 - Next: step 2 installer (ADR first: MSIX vs WiX MSI).
 
 Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
