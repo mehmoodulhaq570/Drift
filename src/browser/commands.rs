@@ -15,6 +15,9 @@ pub enum Command {
     FocusAddressBar,
     /// Opens the new-tab page at the end of the strip and activates it.
     NewTab,
+    /// A second `drift.exe <arg>` handed its argument over (ADR 0020): a link clicked in another
+    /// program, a file, or a search. Opens it in a new active tab; empty = the new-tab page.
+    OpenFromOtherProgram(String),
     /// Opens an InPrivate window: another Drift process (ADR 0018).
     NewInPrivateWindow,
     CloseTab(TabId),

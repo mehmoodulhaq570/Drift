@@ -129,11 +129,15 @@ impl Menu {
     }
 }
 
+/// Microsoft's page for the WebView2 Runtime bootstrapper.
+pub const RUNTIME_DOWNLOAD_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error(
         "Drift needs the Microsoft Edge WebView2 Runtime, which isn't installed.\n\n\
-         Install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and start Drift again."
+         Open the download page now? Install the runtime, then start Drift again.\n\n{}",
+        RUNTIME_DOWNLOAD_URL
     )]
     RuntimeMissing,
     #[error("Drift couldn't start its web engine: {0}")]

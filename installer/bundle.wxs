@@ -1,0 +1,46 @@
+<!--
+  DriftSetup-<version>.exe (ADR 0020): installs the WebView2 Runtime when it is missing, then the
+  Drift MSI. Built by scripts/build-installer.ps1, which passes:
+    Version       x.y.z from Cargo.toml
+    MsiFile       the MSI built from drift.wxs
+    WebView2Setup Microsoft's MicrosoftEdgeWebview2Setup.exe bootstrapper
+    IconFile      assets\icons\drift.ico
+  This is the Installed apps entry. Its only package that stays is per-user, so no admin prompt.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Bundle Name="Drift" Manufacturer="Drift" Version="$(Version)"
+          UpgradeCode="9E3A2D86-4E4F-44AA-AD27-DE1AA50D8329"
+          IconSourceFile="$(IconFile)" DisableModify="yes">
+    <BootstrapperApplication>
+      <!-- license.rtf only restates README's "not yet licensed"; replace it once Drift has a license. -->
+      <bal:WixStandardBootstrapperApplication Theme="rtfLicense" LicenseFile="$(LicenseFile)"
+          SuppressOptionsUI="yes"
+          LaunchTarget="[LocalAppDataFolder]Programs\Drift\drift.exe" />
+    </BootstrapperApplication>
+
+    <!--
+      Microsoft's documented check: a "pv" version other than 0.0.0.0 under EdgeUpdate\Clients, in
+      the machine-wide (32-bit view) or the per-user key.
+    -->
+    <util:RegistrySearch Id="WebView2Machine" Variable="WebView2MachineVersion" Root="HKLM"
+        Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        Value="pv" Bitness="always32" />
+    <util:RegistrySearch Id="WebView2User" Variable="WebView2UserVersion" Root="HKCU"
+        Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        Value="pv" />
+
+    <Chain>
+      <!--
+        Not vital: if the download fails (offline), Drift still installs and explains on start
+        how to get the runtime.
+      -->
+      <ExePackage Id="WebView2Runtime" DisplayName="Microsoft Edge WebView2 Runtime"
+          SourceFile="$(WebView2Setup)" InstallArguments="/silent /install"
+          DetectCondition="(WebView2MachineVersion AND WebView2MachineVersion &lt;&gt; &quot;0.0.0.0&quot;) OR (WebView2UserVersion AND WebView2UserVersion &lt;&gt; &quot;0.0.0.0&quot;)"
+          Permanent="yes" PerMachine="no" Vital="no" Cache="remove" />
+      <MsiPackage Id="Drift" SourceFile="$(MsiFile)" />
+    </Chain>
+  </Bundle>
+</Wix>

@@ -13,6 +13,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   none for InPrivate windows). If the web engine stops more than 3 times in 2 minutes, Drift closes with a
   message instead of restarting it again. Shutting down or signing out of Windows while Drift is open
   isn't counted as a crash ([ADR 0019](docs/adr/0019-crash-handling.md)).
+- Installer: `DriftSetup-<version>.exe` installs Drift for the current Windows user, with no admin
+  prompt. It puts Drift in `%LOCALAPPDATA%\Programs\Drift`, adds a Start menu shortcut and installs the
+  WebView2 Runtime if it is missing. Drift is listed under Settings > Apps > Default apps, where you can
+  make it your default browser. Uninstalling keeps your profile (history, bookmarks, session) in
+  `%LOCALAPPDATA%\Drift` ([ADR 0020](docs/adr/0020-installer.md)).
+- Links opened from other programs, and `.html` files opened from Explorer, open in a new tab in the
+  running Drift instead of starting a second copy.
+
+### Changed
+- If the WebView2 Runtime is missing, the start message offers to open the download page.
+
+### Fixed
+- Messages about a failed start (for example a missing WebView2 Runtime) closed by themselves before
+  they could be read.
 
 ## [0.5.0] — 2026-12-18 — Services
 

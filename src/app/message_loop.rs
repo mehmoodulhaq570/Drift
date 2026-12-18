@@ -11,6 +11,7 @@ use windows::{
 };
 
 use super::{App, AppError, WindowAction};
+use crate::browser::commands::Command;
 use crate::{
     platform::{
         self, ComApartment,
@@ -68,6 +69,10 @@ pub fn run(
     platform::enable_per_monitor_dpi();
     let _com = ComApartment::init_ui_thread()?;
     let hwnd = platform::window::create_main_window(w!("DriftMainWindow"), "Drift", Some(wndproc))?;
+    if !paths.in_private {
+        // Later `drift.exe <url>` starts find this window (ADR 0020).
+        platform::instance::tag_main_window(hwnd, &paths.user_data);
+    }
     tracing::debug!(
         ms = started.elapsed().as_millis(),
         "startup: window created"
@@ -440,6 +445,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MOVE | WM_MOVING => {
             with_app(App::on_moved);
             default(hwnd, msg, wparam, lparam)
+        }
+        WM_COPYDATA => {
+            // SAFETY: this is the lparam of the WM_COPYDATA being handled.
+            let Some(arg) = (unsafe { platform::instance::read_forwarded(lparam) }) else {
+                return LRESULT(0);
+            };
+            if with_app(|app| app.execute(Command::OpenFromOtherProgram(arg))).is_none() {
+                return LRESULT(0);
+            }
+            // With the app released: activation re-enters this procedure.
+            platform::instance::bring_to_front(hwnd);
+            LRESULT(1)
         }
         WM_ACTIVATE => {
             let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;

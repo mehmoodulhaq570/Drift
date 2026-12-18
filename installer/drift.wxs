@@ -1,0 +1,96 @@
+<!--
+  Drift MSI, per user (ADR 0020). Built by scripts/build-installer.ps1, which passes:
+    Version  x.y.z from Cargo.toml
+    ExeFile  target\release\drift.exe
+    IconFile assets\icons\drift.ico
+  The bundle (bundle.wxs) is what users run; this MSI is hidden from Installed apps.
+  User data in %LOCALAPPDATA%\Drift is never part of the install, so uninstall leaves it alone.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Drift" Manufacturer="Drift" Version="$(Version)" Scope="perUser"
+           UpgradeCode="2A419A5D-7794-4353-A9BB-13BF1CF4CEAB" Language="1033">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Drift is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="DriftIcon" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="DriftIcon" />
+    <!-- The bundle shows the Installed apps entry. -->
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Drift" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentRef Id="DriftExe" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="BrowserRegistration" />
+    </Feature>
+
+    <!-- Files in the user profile need an HKCU key path (ICE38) and RemoveFolder (ICE64). -->
+    <!-- A file plus a registry key path needs a fixed Guid; never change it. -->
+    <Component Id="DriftExe" Directory="INSTALLFOLDER" Guid="85282B68-8F42-40ED-993D-98FBD48DC130">
+      <File Id="DriftExeFile" Source="$(ExeFile)" KeyPath="no" />
+      <RegistryValue Root="HKCU" Key="Software\Drift\Installer" Name="Exe" Type="integer"
+                     Value="1" KeyPath="yes" />
+      <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+      <Shortcut Id="DriftShortcut" Name="Drift" Description="Drift browser"
+                Target="[INSTALLFOLDER]drift.exe" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Drift\Installer" Name="Shortcut" Type="integer"
+                     Value="1" KeyPath="yes" />
+    </Component>
+
+    <!--
+      Lists Drift under Settings > Apps > Default apps. Windows doesn't let a program make itself
+      the default; the user picks Drift there.
+    -->
+    <Component Id="BrowserRegistration" Directory="INSTALLFOLDER">
+      <RegistryValue Root="HKCU" Key="Software\Drift\Installer" Name="Registration"
+                     Type="integer" Value="1" KeyPath="yes" />
+
+      <RegistryKey Root="HKCU" Key="Software\Clients\StartMenuInternet\Drift">
+        <RegistryValue Type="string" Value="Drift" />
+        <RegistryValue Key="DefaultIcon" Type="string" Value="[INSTALLFOLDER]drift.exe,0" />
+        <RegistryValue Key="shell\open\command" Type="string"
+                       Value="&quot;[INSTALLFOLDER]drift.exe&quot;" />
+        <RegistryKey Key="Capabilities">
+          <RegistryValue Name="ApplicationName" Type="string" Value="Drift" />
+          <RegistryValue Name="ApplicationDescription" Type="string"
+                         Value="A lightweight Windows browser built on WebView2." />
+          <RegistryValue Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]drift.exe,0" />
+          <RegistryValue Key="StartMenu" Name="StartMenuInternet" Type="string" Value="Drift" />
+          <RegistryValue Key="URLAssociations" Name="http" Type="string" Value="DriftHTML" />
+          <RegistryValue Key="URLAssociations" Name="https" Type="string" Value="DriftHTML" />
+          <RegistryValue Key="FileAssociations" Name=".htm" Type="string" Value="DriftHTML" />
+          <RegistryValue Key="FileAssociations" Name=".html" Type="string" Value="DriftHTML" />
+        </RegistryKey>
+      </RegistryKey>
+
+      <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="Drift" Type="string"
+                     Value="Software\Clients\StartMenuInternet\Drift\Capabilities" />
+
+      <RegistryKey Root="HKCU" Key="Software\Classes\DriftHTML">
+        <RegistryValue Type="string" Value="Drift HTML Document" />
+        <RegistryValue Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Key="DefaultIcon" Type="string" Value="[INSTALLFOLDER]drift.exe,0" />
+        <RegistryValue Key="Application" Name="ApplicationName" Type="string" Value="Drift" />
+        <RegistryValue Key="Application" Name="ApplicationIcon" Type="string"
+                       Value="[INSTALLFOLDER]drift.exe,0" />
+        <RegistryValue Key="shell\open\command" Type="string"
+                       Value="&quot;[INSTALLFOLDER]drift.exe&quot; &quot;%1&quot;" />
+      </RegistryKey>
+
+      <!-- "Open with" lists Drift for web pages saved on disk. -->
+      <RegistryValue Root="HKCU" Key="Software\Classes\.htm\OpenWithProgids" Name="DriftHTML"
+                     Type="string" Value="" />
+      <RegistryValue Root="HKCU" Key="Software\Classes\.html\OpenWithProgids" Name="DriftHTML"
+                     Type="string" Value="" />
+    </Component>
+  </Package>
+</Wix>
