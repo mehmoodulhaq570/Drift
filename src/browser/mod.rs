@@ -5,6 +5,7 @@
 
 pub mod bookmarks_page;
 pub mod commands;
+pub mod crash;
 pub mod dispatcher;
 pub mod downloads;
 pub mod downloads_page;

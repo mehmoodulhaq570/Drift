@@ -693,7 +693,8 @@ on exit. Contains the active index and per-tab `{ url, title, pinned, muted }`; 
 ## 13. Error handling, logging & crash recovery
 
 - **Errors:** `thiserror` enums per module (`EngineError`, `StorageError`, …); `anyhow` only in `main.rs`.
-- **No panics in normal flow.** A panic hook logs the panic and writes a crash marker; next start offers session restore.
+- **No panics in normal flow.** A panic hook logs the panic with a backtrace and writes a minidump; a run marker
+  tells the next start that Drift crashed, and the window says so and offers the tabs (ADR 0019).
 - **Logging:** `tracing` with file + debug-console sinks; `RUST_LOG`-style filter in settings; no URLs logged at `info` level in release (privacy).
 - **WebView2 failures:**
 
@@ -702,7 +703,8 @@ on exit. Contains the active index and per-tab `{ url, title, pinned, muted }`; 
 | Runtime missing | Native dialog with download link (0.1); bundled bootstrapper (1.0) |
 | Environment creation fails | Dialog + log; exit cleanly |
 | Renderer crash (`ProcessFailed`, render process exited) | Mark tab crashed, show internal error page with Reload |
-| Browser process exited | Recreate environment, recreate live tabs from records |
+| Browser process exited | Recreate environment, recreate live tabs from records; more than 3 times in 2 minutes: dialog and exit (ADR 0019) |
+| Unhandled Windows exception | Minidump in `crashes\`, then Windows ends Drift (ADR 0019) |
 | Navigation error | Internal error page (offline, DNS, cert) with retry |
 
 ---

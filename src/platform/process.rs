@@ -1,13 +1,16 @@
 //! Memory counters of other processes (the engine's process group) and of Drift itself.
 
 use windows::Win32::{
-    Foundation::{CloseHandle, HANDLE},
+    Foundation::{CloseHandle, HANDLE, STILL_ACTIVE},
     System::{
         ProcessStatus::{
             GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
             PROCESS_MEMORY_COUNTERS_EX2,
         },
-        Threading::{GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{
+            GetCurrentProcess, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+        },
     },
 };
 
@@ -50,6 +53,34 @@ impl ProcessHandle {
             handle: unsafe { GetCurrentProcess() },
             owned: false,
         }
+    }
+
+    /// The process hasn't exited.
+    pub fn is_running(&self) -> bool {
+        let mut code = 0u32;
+        // SAFETY: the handle has PROCESS_QUERY_LIMITED_INFORMATION access; `code` is writable.
+        let read = unsafe { GetExitCodeProcess(self.handle, &mut code) };
+        read.is_ok() && code == STILL_ACTIVE.0 as u32
+    }
+
+    /// The file name of the process's executable (`drift.exe`).
+    pub fn exe_name(&self) -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` holds `len` UTF-16 units; Windows writes the length back into `len`.
+        unsafe {
+            QueryFullProcessImageNameW(
+                self.handle,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        }
+        .ok()?;
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
     }
 
     pub fn memory(&self) -> windows::core::Result<ProcessMemory> {
@@ -115,5 +146,8 @@ mod tests {
             .and_then(|h| h.memory())
             .expect("own process can be opened");
         assert!(opened.private_bytes > 0);
+        let me = ProcessHandle::open(std::process::id()).expect("own process can be opened");
+        assert!(me.is_running());
+        assert!(me.exe_name().is_some_and(|n| n.ends_with(".exe")));
     }
 }

@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Crash handling. If Drift didn't close properly, the next start says so under the address bar. With the
+  startup setting "New tab", it offers to restore the tabs you had open. Crashes are logged with a
+  backtrace, and a small crash dump is saved in `%LOCALAPPDATA%\Drift\crashes` (the last 5 are kept;
+  none for InPrivate windows). If the web engine stops more than 3 times in 2 minutes, Drift closes with a
+  message instead of restarting it again. Shutting down or signing out of Windows while Drift is open
+  isn't counted as a crash ([ADR 0019](docs/adr/0019-crash-handling.md)).
+
 ## [0.5.0] — 2026-12-18 — Services
 
 ### Added

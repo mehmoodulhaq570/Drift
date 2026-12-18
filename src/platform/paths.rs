@@ -9,8 +9,10 @@ pub struct DriftPaths {
     pub settings: PathBuf,
     /// The open tabs, restored at startup.
     pub session: PathBuf,
-    /// SQLite database: history (later bookmarks, downloads, permissions).
+    /// SQLite database: history, bookmarks, downloads, permissions, zoom levels.
     pub db: PathBuf,
+    /// Run markers and crash dumps (ADR 0019).
+    pub crashes: PathBuf,
     /// Drift's internal pages (new-tab page), served to web views from a virtual host.
     pub pages: PathBuf,
     /// An InPrivate window (ADR 0018): browsing data stays in memory. Its internal pages have
@@ -33,6 +35,7 @@ impl DriftPaths {
             settings: root.join("settings.toml"),
             session: root.join("session.toml"),
             db: root.join("drift.db"),
+            crashes: root.join("crashes"),
             pages: root.join("pages"),
             in_private: false,
         }
@@ -48,6 +51,7 @@ impl DriftPaths {
     pub fn create_dirs(&self) -> io::Result<()> {
         std::fs::create_dir_all(&self.user_data)?;
         std::fs::create_dir_all(&self.logs)?;
+        std::fs::create_dir_all(&self.crashes)?;
         std::fs::create_dir_all(&self.pages)
     }
 }
