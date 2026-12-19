@@ -966,7 +966,8 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 - Default-browser registration, URL/file associations, jump list, taskbar pinning.
 - First-run experience: welcome, theme, search engine, import bookmarks (Chrome/Edge).
 - Crash handling: panic hook, minidumps, crash marker, restore prompt; optional opt-in crash reporting.
-- Accessibility: UI Automation for chrome, Narrator pass, high-contrast theme.
+- Accessibility: moved after 1.0 (decided 2026-12-19). UI Automation for the chrome, a Narrator
+  pass and a high-contrast theme are not in 1.0.
 - Localization scaffolding (English first, string tables).
 - Code signing, versioning, release notes, update strategy ADR.
 - Published benchmarks vs. Chrome and Edge.
@@ -974,7 +975,7 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 **Acceptance criteria**
 - [ ] Clean install/uninstall on fresh Windows 10 22H2 and Windows 11 machines (with and without WebView2 preinstalled).
 - [ ] 8-hour soak test with 50 tabs: no crash, no unbounded memory growth.
-- [ ] Narrator can operate tabs, toolbar and address bar.
+- [ ] ~~Narrator can operate tabs, toolbar and address bar.~~ Waived for 1.0: accessibility moved after 1.0.
 - [ ] All targets set in §16 met or explicitly waived in release notes.
 - [ ] Zero known P0/P1 bugs.
 
@@ -982,7 +983,7 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 
 ### Post-1.0 candidates (not committed)
 
-Vertical tabs · tab groups · split view · reading mode · sync · extensions (WebView2 browser extensions API) · profiles · ARM64 build · auto-update.
+Accessibility (UI Automation for the chrome, Narrator pass, high contrast) · vertical tabs · tab groups · split view · reading mode · sync · extensions (WebView2 browser extensions API) · profiles · ARM64 build · auto-update.
 
 ### Timeline summary
 

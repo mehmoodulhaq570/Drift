@@ -61,7 +61,7 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
 
 - Released 0.5.0 (2026-12-18): tag `v0.5.0`, pushed with main.
 
-## 1.0 (order: crash handling → installer → first run → accessibility → release basics → release checks)
+## 1.0 (order: crash handling → installer → first run → release basics → release checks)
 - Step 1 crash handling done (2026-12-18, branch `1.0-crash`, ADR 0019): run marker `crashes\running-<pid>`,
   panic hook (log + backtrace), minidumps (first per run, keep 5; none InPrivate), unhandled-exception
   filter, note in the site popup (Restored / Restore offer), WM_ENDSESSION clean exit, engine restart limit
@@ -109,7 +109,10 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   also on drift://settings. Real app: `%TEMP%\claude\firstrun\test_welcome.py` 13 checks pass (the one
   "FAIL" expected folder name "Chrome"; it is "Imported from Chrome"). Not checked: Make default click
   (opens Windows Settings), import from a real Chrome/Edge profile, settings-page import section by hand.
-- Next: step 4 accessibility.
+  Merged to main as PR #6.
+- Decision (2026-12-19): accessibility (UI Automation, Narrator, high contrast) moved after 1.0; the
+  owner doesn't need screen reader support yet. ARCHITECTURE.md 1.0 lists it as waived.
+- Next: release basics (string tables, jump list, 1.0.0 version + release notes, update ADR, signing step).
 
 Not now (bookmarks): drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.
