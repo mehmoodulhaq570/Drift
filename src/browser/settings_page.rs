@@ -1,6 +1,7 @@
 //! What `drift://settings` may ask of Drift (ADR 0013, same checks as ADR 0009). A change names
 //! only the settings it changes, so two settings tabs can't undo each other's other changes.
 //! Unknown settings and values are refused; the never-sleep list is bounded and cleaned up.
+//! drift://welcome sends the same messages (ADR 0021).
 
 use std::path::PathBuf;
 
@@ -8,8 +9,8 @@ use serde::Deserialize;
 
 use crate::{
     models::{
-        ClearData, PermissionKind, PermissionState, ResourceMode, SearchProvider, Startup, Theme,
-        TrackingPrevention, origin_of,
+        ClearData, ImportBrowser, PermissionKind, PermissionState, ResourceMode, SearchProvider,
+        Startup, Theme, TrackingPrevention, origin_of,
     },
     storage::settings::Settings,
 };
@@ -42,6 +43,14 @@ pub enum PageRequest {
         what: ClearData,
         range: ClearRange,
     },
+    /// Which browsers have bookmarks to import (ADR 0021).
+    ImportSources,
+    /// "Import" next to a browser.
+    ImportBookmarks(ImportBrowser),
+    /// "Make default": Windows' Default apps page.
+    OpenDefaultApps,
+    /// "Done" on drift://welcome: the tab goes to the new-tab page.
+    Done,
 }
 
 /// "Time range" in "Clear browsing data".
@@ -145,6 +154,12 @@ enum Message {
         cache: bool,
         downloads: bool,
     },
+    ImportSources {},
+    ImportBookmarks {
+        browser: ImportBrowser,
+    },
+    OpenDefaultApps {},
+    Done {},
 }
 
 /// `origin` if it is one, written the way Drift stores it.
@@ -156,6 +171,10 @@ fn checked_origin(origin: String) -> Option<String> {
 pub fn parse(json: &str) -> Option<PageRequest> {
     match serde_json::from_str(json).ok()? {
         Message::Get {} => Some(PageRequest::Get),
+        Message::ImportSources {} => Some(PageRequest::ImportSources),
+        Message::ImportBookmarks { browser } => Some(PageRequest::ImportBookmarks(browser)),
+        Message::OpenDefaultApps {} => Some(PageRequest::OpenDefaultApps),
+        Message::Done {} => Some(PageRequest::Done),
         Message::ChooseDownloadFolder {} => Some(PageRequest::ChooseDownloadFolder),
         Message::ResetDownloadFolder {} => Some(PageRequest::Change(Changes {
             download_folder: Some(None),
@@ -218,6 +237,31 @@ fn clean_sites(sites: Vec<String>) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_and_welcome_requests_name_a_known_browser_and_nothing_else() {
+        assert_eq!(
+            parse(r#"{"type":"importSources"}"#),
+            Some(PageRequest::ImportSources)
+        );
+        assert_eq!(
+            parse(r#"{"type":"importBookmarks","browser":"edge"}"#),
+            Some(PageRequest::ImportBookmarks(ImportBrowser::Edge))
+        );
+        assert_eq!(
+            parse(r#"{"type":"importBookmarks","browser":"firefox"}"#),
+            None
+        );
+        assert_eq!(
+            parse(r#"{"type":"importBookmarks","browser":"chrome","path":"C:\\x"}"#),
+            None
+        );
+        assert_eq!(
+            parse(r#"{"type":"openDefaultApps"}"#),
+            Some(PageRequest::OpenDefaultApps)
+        );
+        assert_eq!(parse(r#"{"type":"done"}"#), Some(PageRequest::Done));
+    }
 
     #[test]
     fn clear_data_needs_a_known_range_and_something_to_clear() {

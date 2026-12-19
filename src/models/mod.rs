@@ -3,6 +3,7 @@
 mod download;
 mod geometry;
 mod ids;
+mod import;
 mod keys;
 mod navigation;
 mod permission;
@@ -17,6 +18,7 @@ pub use download::{
 };
 pub use geometry::{Color, Rect, RectF};
 pub use ids::TabId;
+pub use import::ImportBrowser;
 pub use keys::{KeyChord, KeyDisposition};
 pub use navigation::{LoadOutcome, NavError, VisitSource};
 pub use permission::{PermissionKind, PermissionState, origin_label, origin_of};

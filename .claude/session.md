@@ -103,7 +103,15 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   Unicode-3.0, Zlib; build fails on any other). `cargo-about` needs `--features cli` to install.
   install_test.py install 12/12, run 8/8, uninstall 14/14. Setup's license page text not looked at.
 
-Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
+- Step 3 first run done (2026-12-19, branch `1.0-first-run`, ADR 0021): no `settings.toml` → first tab
+  `drift://welcome` (theme, search, import, Make default → ms-settings Default apps, "Start browsing" →
+  new tab). Bookmark import from Chrome/Edge default profile into "Imported from <browser>" on the bar;
+  also on drift://settings. Real app: `%TEMP%\claude\firstrun\test_welcome.py` 13 checks pass (the one
+  "FAIL" expected folder name "Chrome"; it is "Imported from Chrome"). Not checked: Make default click
+  (opens Windows Settings), import from a real Chrome/Edge profile, settings-page import section by hand.
+- Next: step 4 accessibility.
+
+Not now (bookmarks): drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.
 
 ## Open questions

@@ -131,7 +131,7 @@ pub fn open(path: &Path) {
 /// about to exit (a background thread could be cut off).
 pub fn open_url_now(url: &str) {
     // When Drift is the default browser the page would start Drift again, so Edge opens it.
-    let url = if default_browser_is_this_exe() {
+    let url = if is_default_browser() {
         HSTRING::from(format!("microsoft-edge:{url}"))
     } else {
         HSTRING::from(url)
@@ -144,8 +144,24 @@ pub fn open_url_now(url: &str) {
     }
 }
 
-/// Whether `https` links open in this executable.
-fn default_browser_is_this_exe() -> bool {
+/// Opens Windows' Default apps page at Drift's entry; the user picks Drift there (Windows doesn't
+/// let a program make itself the default).
+pub fn open_default_apps() {
+    in_background(|| {
+        // `registeredAppUser` names the value under HKCU\Software\RegisteredApplications that the
+        // installer writes (installer/drift.wxs).
+        let uri = w!("ms-settings:defaultapps?registeredAppUser=Drift");
+        // SAFETY: valid strings; called on a thread with COM initialized.
+        let result = unsafe { ShellExecuteW(None, w!("open"), uri, None, None, SW_SHOWNORMAL) };
+        // ShellExecuteW returns a value greater than 32 on success.
+        if result.0 as usize <= 32 {
+            warn!(code = result.0 as usize, "couldn't open Default apps");
+        }
+    });
+}
+
+/// Whether `https` links open in this executable (a registry lookup).
+pub fn is_default_browser() -> bool {
     let Ok(this) = std::env::current_exe() else {
         return false;
     };

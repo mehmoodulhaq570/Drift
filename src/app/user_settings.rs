@@ -6,11 +6,11 @@ use tracing::{debug, info};
 use super::{App, download_folder};
 use crate::{
     browser::{dispatcher::SettingsPost, navigation::SearchEngine, settings_page::Changes},
-    models::TabId,
+    models::{ImportBrowser, TabId},
     platform,
     services::worker::Job,
     storage::settings::Settings,
-    tabs::manager::SETTINGS_URL,
+    tabs::manager::{SETTINGS_URL, WELCOME_URL},
     ui::{new_tab_page, settings_page},
 };
 
@@ -29,12 +29,63 @@ impl App {
         if post == SettingsPost::Current {
             self.post_permissions(tab);
         }
-        // The engine checks the tab still shows the settings page.
-        match self.browser.post_json(tab, SETTINGS_URL, &json) {
+        self.post_settings_json(tab, &json);
+    }
+
+    /// Posts to the settings or welcome page in `tab`; the engine checks the tab still shows it.
+    fn post_settings_json(&mut self, tab: TabId, json: &str) {
+        let Some(url) = self
+            .browser
+            .tabs()
+            .get(tab)
+            .and_then(|t| settings_page_url(&t.url))
+        else {
+            debug!(?tab, "settings page message dropped: page left");
+            return;
+        };
+        match self.browser.post_json(tab, url, json) {
             Ok(true) => {}
             Ok(false) => debug!(?tab, "settings page message dropped: page left"),
             Err(e) => debug!(?tab, error = %e, "settings page message dropped"),
         }
+    }
+
+    /// A settings or welcome page asked which browsers have bookmarks (ADR 0021): the worker
+    /// reads their files.
+    pub(super) fn find_import_sources(&mut self, tab: TabId) {
+        self.services.send(Job::ImportSources {
+            tab,
+            local_app_data: self.paths.local_app_data.clone(),
+        });
+    }
+
+    pub(super) fn on_import_sources(
+        &mut self,
+        tab: TabId,
+        sources: &[(ImportBrowser, Option<usize>)],
+        default_browser: bool,
+    ) {
+        let json = settings_page::import_sources_json(sources, default_browser);
+        self.post_settings_json(tab, &json);
+    }
+
+    /// An InPrivate window doesn't import: its bookmarks are the normal window's file, and its
+    /// pages hide the button.
+    pub(super) fn import_bookmarks(&mut self, tab: TabId, browser: ImportBrowser) {
+        if self.paths.in_private {
+            self.on_imported(tab, browser, None);
+            return;
+        }
+        self.services.send(Job::ImportBookmarks {
+            tab,
+            browser,
+            local_app_data: self.paths.local_app_data.clone(),
+        });
+    }
+
+    pub(super) fn on_imported(&mut self, tab: TabId, browser: ImportBrowser, added: Option<usize>) {
+        info!(?added, browser = browser.name(), "bookmark import finished");
+        self.post_settings_json(tab, &settings_page::imported_json(browser, added));
     }
 
     /// From the settings page or a shortcut (Ctrl+Shift+B): apply, save, and show the result
@@ -57,7 +108,7 @@ impl App {
             .browser
             .tabs()
             .iter()
-            .filter(|t| t.url == SETTINGS_URL && t.lifecycle.has_view())
+            .filter(|t| settings_page_url(&t.url).is_some() && t.lifecycle.has_view())
             .map(|t| t.id)
             .collect();
         for tab in pages {
@@ -128,4 +179,9 @@ impl App {
             platform::window::invalidate(self.hwnd, None);
         }
     }
+}
+
+/// The page URL if `url` is the settings or the welcome page, which take the same messages.
+fn settings_page_url(url: &str) -> Option<&'static str> {
+    [SETTINGS_URL, WELCOME_URL].into_iter().find(|&u| u == url)
 }

@@ -20,6 +20,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `%LOCALAPPDATA%\Drift` ([ADR 0020](docs/adr/0020-installer.md)).
 - Links opened from other programs, and `.html` files opened from Explorer, open in a new tab in the
   running Drift instead of starting a second copy.
+- Welcome page on the first start (`drift://welcome`): pick the theme and search engine, import
+  bookmarks from Chrome or Edge, and open Windows' Default apps page to make Drift the default browser.
+  Imported bookmarks go into a new folder on the bookmarks bar. Import is also on `drift://settings`
+  ([ADR 0021](docs/adr/0021-first-run.md)).
 
 ### Changed
 - If the WebView2 Runtime is missing, the start message offers to open the download page.

@@ -20,15 +20,18 @@ pub const BOOKMARKS_URL: &str = "https://drift.internal/bookmarks.html";
 pub const DOWNLOADS_URL: &str = "https://drift.internal/downloads.html";
 /// Settings: startup, appearance, search engine and memory.
 pub const SETTINGS_URL: &str = "https://drift.internal/settings.html";
+/// Shown once, on the first start: theme, search engine, importing bookmarks (ADR 0021).
+pub const WELCOME_URL: &str = "https://drift.internal/welcome.html";
 
 /// Drift's internal pages: the `drift://` name the user types and sees, and the URL served.
-const INTERNAL_PAGES: [(&str, &str); 6] = [
+const INTERNAL_PAGES: [(&str, &str); 7] = [
     ("drift://newtab", NEW_TAB_URL),
     ("drift://performance", PERFORMANCE_URL),
     ("drift://history", HISTORY_URL),
     ("drift://bookmarks", BOOKMARKS_URL),
     ("drift://settings", SETTINGS_URL),
     ("drift://downloads", DOWNLOADS_URL),
+    ("drift://welcome", WELCOME_URL),
 ];
 
 /// The served URL for a `drift://` name (case-insensitive, trailing `/` allowed).

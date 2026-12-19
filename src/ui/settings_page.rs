@@ -1,5 +1,6 @@
 //! `drift://settings`: the static page (`assets/pages/settings.html`) and the JSON it is sent
-//! (ADR 0013). Pure; the app posts the JSON to the page.
+//! (ADR 0013). Pure; the app posts the JSON to the page. drift://welcome (`welcome.html`, ADR
+//! 0021) is sent the same JSON.
 
 use std::{io, path::Path};
 
@@ -9,18 +10,21 @@ use super::new_tab_page::write_if_changed;
 use crate::{
     browser::permissions::Sites,
     models::{
-        PermissionKind, PermissionState, ResourceMode, SearchProvider, Startup, Theme,
-        TrackingPrevention, origin_label,
+        ImportBrowser, PermissionKind, PermissionState, ResourceMode, SearchProvider, Startup,
+        Theme, TrackingPrevention, origin_label,
     },
     storage::settings::Settings,
 };
 
 const PAGE: &str = include_str!("../../assets/pages/settings.html");
 pub const FILE_NAME: &str = "settings.html";
+const WELCOME_PAGE: &str = include_str!("../../assets/pages/welcome.html");
+pub const WELCOME_FILE_NAME: &str = "welcome.html";
 
-/// Writes the page into `folder` unless it is already up to date.
+/// Writes the settings and welcome pages into `folder` unless they are already up to date.
 pub fn install(folder: &Path) -> io::Result<()> {
-    write_if_changed(folder, FILE_NAME, PAGE)
+    write_if_changed(folder, FILE_NAME, PAGE)?;
+    write_if_changed(folder, WELCOME_FILE_NAME, WELCOME_PAGE)
 }
 
 /// The current settings, in the shape the page sends changes in, plus the folder downloads go to
@@ -112,6 +116,60 @@ pub fn permissions_json(sites: &Sites) -> String {
             .collect(),
     };
     // Strings, enums and lists of them always serialize.
+    serde_json::to_string(&message).unwrap_or_default()
+}
+
+/// Which browsers have bookmarks to import (`None`: none found), and whether Drift is the
+/// default browser (ADR 0021).
+pub fn import_sources_json(
+    sources: &[(ImportBrowser, Option<usize>)],
+    default_browser: bool,
+) -> String {
+    #[derive(Serialize)]
+    struct Source {
+        browser: ImportBrowser,
+        name: &'static str,
+        count: Option<usize>,
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Message {
+        r#type: &'static str,
+        sources: Vec<Source>,
+        default_browser: bool,
+    }
+    let message = Message {
+        r#type: "importSources",
+        sources: sources
+            .iter()
+            .map(|&(browser, count)| Source {
+                browser,
+                name: browser.name(),
+                count,
+            })
+            .collect(),
+        default_browser,
+    };
+    // Strings, enums, numbers and bools always serialize.
+    serde_json::to_string(&message).unwrap_or_default()
+}
+
+/// An import finished: the pages added, `None` if it failed or found nothing.
+pub fn imported_json(browser: ImportBrowser, added: Option<usize>) -> String {
+    #[derive(Serialize)]
+    struct Message {
+        r#type: &'static str,
+        browser: ImportBrowser,
+        name: &'static str,
+        count: Option<usize>,
+    }
+    let message = Message {
+        r#type: "imported",
+        browser,
+        name: browser.name(),
+        count: added,
+    };
+    // Strings, enums and numbers always serialize.
     serde_json::to_string(&message).unwrap_or_default()
 }
 

@@ -15,6 +15,8 @@ pub struct DriftPaths {
     pub crashes: PathBuf,
     /// Drift's internal pages (new-tab page), served to web views from a virtual host.
     pub pages: PathBuf,
+    /// `%LOCALAPPDATA%` itself: Chrome and Edge keep their profiles there (bookmark import).
+    pub local_app_data: PathBuf,
     /// An InPrivate window (ADR 0018): browsing data stays in memory. Its internal pages have
     /// their own folder, so its new-tab page doesn't replace the normal one.
     pub in_private: bool,
@@ -29,6 +31,10 @@ impl DriftPaths {
     }
 
     fn under(root: PathBuf) -> Self {
+        let local_app_data = root
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.clone());
         Self {
             user_data: root.join("User Data"),
             logs: root.join("logs"),
@@ -37,6 +43,7 @@ impl DriftPaths {
             db: root.join("drift.db"),
             crashes: root.join("crashes"),
             pages: root.join("pages"),
+            local_app_data,
             in_private: false,
         }
     }
@@ -68,6 +75,7 @@ mod tests {
         assert_eq!(p.settings, PathBuf::from(r"C:\Data\Drift\settings.toml"));
         assert_eq!(p.pages, PathBuf::from(r"C:\Data\Drift\pages"));
         assert_eq!(p.session, PathBuf::from(r"C:\Data\Drift\session.toml"));
+        assert_eq!(p.local_app_data, PathBuf::from(r"C:\Data"));
         let private = p.in_private();
         assert!(private.in_private);
         assert_eq!(
