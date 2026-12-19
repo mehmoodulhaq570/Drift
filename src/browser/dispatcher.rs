@@ -25,8 +25,8 @@ use super::{
 use crate::{
     engine::{Engine, EngineError, EngineEvent, NewWindowRequest, PermissionAnswer, SaveRequest},
     models::{
-        ClearData, DownloadError, DownloadId, DownloadState, EngineProcess, LoadOutcome,
-        PermissionKind, PermissionState, Rect, Session, SessionTab, TabId, Theme,
+        ClearData, DownloadError, DownloadId, DownloadState, EngineProcess, ImportBrowser,
+        LoadOutcome, PermissionKind, PermissionState, Rect, Session, SessionTab, TabId, Theme,
         TrackingPrevention, VisitSource, url_host,
         zoom::{self, DEFAULT_PERCENT},
     },
@@ -42,7 +42,7 @@ use crate::{
         lifecycle::{self, EngineAction, Lifecycle, Trigger},
         manager::{
             BOOKMARKS_URL, DOWNLOADS_URL, HISTORY_URL, INTERNAL_HOST, NEW_TAB_URL, SETTINGS_URL,
-            TabManager,
+            TabManager, WELCOME_URL,
         },
     },
 };
@@ -99,6 +99,17 @@ pub enum Effect {
     ChangeSettings(Changes),
     /// The settings page asked to choose the download folder; the app shows the folder picker.
     ChooseDownloadFolder,
+    /// A settings or welcome page asked which browsers have bookmarks to import (ADR 0021).
+    ImportSources {
+        tab: TabId,
+    },
+    /// A settings or welcome page asked to import a browser's bookmarks.
+    ImportBookmarks {
+        tab: TabId,
+        browser: ImportBrowser,
+    },
+    /// Open Windows' Default apps page for Drift.
+    OpenDefaultApps,
     /// A download started, progressed or changed state (ADR 0014): the toolbar button, the
     /// flyout and open downloads pages show it.
     DownloadChanged(DownloadId),
@@ -194,12 +205,15 @@ pub struct Dispatcher {
 impl Dispatcher {
     /// Restores `session` (tabs are records only; the active one loads once the engine has a
     /// view for it) and opens `open_url` in a new active tab. With neither, opens the new-tab page.
+    /// `welcome`: the first start (ADR 0021); drift://welcome opens first, in front unless a
+    /// link was opened.
     pub fn new(
         engine: Box<dyn Engine>,
         restart_engine: EngineFactory,
         search: SearchEngine,
         session: Session,
         open_url: Option<String>,
+        welcome: bool,
         started: Instant,
     ) -> Self {
         let mut tabs = TabManager::new();
@@ -207,6 +221,7 @@ impl Dispatcher {
         if !restored.is_empty() {
             info!(tabs = restored.len(), "session restored");
         }
+        let welcome_tab = welcome.then(|| tabs.open(WELCOME_URL.to_owned()));
         let first = match open_url {
             Some(url) => {
                 let id = tabs.open(url);
@@ -219,6 +234,7 @@ impl Dispatcher {
                 .get(session.active)
                 .or(restored.last())
                 .copied()
+                .or(welcome_tab)
                 .unwrap_or_else(|| tabs.open(NEW_TAB_URL.to_owned())),
         };
         tabs.activate(first, Instant::now());
@@ -1559,7 +1575,7 @@ impl Dispatcher {
         match source {
             HISTORY_URL if shown => self.on_history_message(tab, json),
             BOOKMARKS_URL if shown => self.on_bookmarks_message(tab, json),
-            SETTINGS_URL if shown => self.on_settings_message(tab, json),
+            SETTINGS_URL | WELCOME_URL if shown => self.on_settings_message(tab, json),
             DOWNLOADS_URL if shown => self.on_downloads_message(tab, json),
             _ => debug!(?tab, "ignored a message from an internal page"),
         }
@@ -1827,6 +1843,20 @@ impl Dispatcher {
             }
             Some(settings_page::PageRequest::ClearData { what, range }) => {
                 self.clear_browsing_data(tab, what, range.since(unix_ms()));
+            }
+            Some(settings_page::PageRequest::ImportSources) => {
+                self.effects.push(Effect::ImportSources { tab })
+            }
+            Some(settings_page::PageRequest::ImportBookmarks(browser)) => {
+                self.effects.push(Effect::ImportBookmarks { tab, browser })
+            }
+            Some(settings_page::PageRequest::OpenDefaultApps) => {
+                self.effects.push(Effect::OpenDefaultApps)
+            }
+            Some(settings_page::PageRequest::Done) => {
+                if self.tabs.get(tab).is_some_and(|t| t.url == WELCOME_URL) {
+                    self.load(tab, NEW_TAB_URL.to_owned());
+                }
             }
             None => {
                 warn!(?tab, "ignored an unknown request from the settings page");
@@ -2099,6 +2129,7 @@ mod tests {
             SearchEngine::GOOGLE,
             Session::default(),
             Some("https://start.test/".to_owned()),
+            false,
             Instant::now(),
         );
         d.set_view_bounds(BOUNDS);
@@ -2784,6 +2815,14 @@ mod tests {
     }
 
     fn restoring(session: Session, open_url: Option<&str>) -> (Dispatcher, FakeEngine) {
+        first_start(session, open_url, false)
+    }
+
+    fn first_start(
+        session: Session,
+        open_url: Option<&str>,
+        welcome: bool,
+    ) -> (Dispatcher, FakeEngine) {
         let engine = FakeEngine::ready();
         let restart = engine.clone();
         let mut d = Dispatcher::new(
@@ -2792,6 +2831,7 @@ mod tests {
             SearchEngine::GOOGLE,
             session,
             open_url.map(str::to_owned),
+            welcome,
             Instant::now(),
         );
         d.set_view_bounds(BOUNDS);
@@ -2883,6 +2923,60 @@ mod tests {
         // An out-of-range active index falls back to the last tab.
         let (d, _engine) = restoring(saved(2, 9), None);
         assert_eq!(d.tabs().index_of(active(&d)), Some(1));
+    }
+
+    #[test]
+    fn the_first_start_opens_welcome_in_front_unless_a_link_was_opened() {
+        let (d, _engine) = first_start(Session::default(), None, true);
+        assert_eq!(d.tabs().len(), 1);
+        assert_eq!(d.tabs().active().unwrap().url, WELCOME_URL);
+
+        let (d, _engine) = first_start(Session::default(), Some("https://link.test/"), true);
+        let urls: Vec<_> = d.tabs().iter().map(|t| t.url.as_str()).collect();
+        assert_eq!(urls, [WELCOME_URL, "https://link.test/"]);
+        assert_eq!(d.tabs().active().unwrap().url, "https://link.test/");
+    }
+
+    #[test]
+    fn welcome_asks_like_settings_and_done_goes_to_the_new_tab_page() {
+        let (mut d, _engine) = first_start(Session::default(), None, true);
+        let tab = active(&d);
+        d.take_effects();
+        message(&mut d, tab.0, WELCOME_URL, r#"{"type":"get"}"#);
+        message(&mut d, tab.0, WELCOME_URL, r#"{"type":"importSources"}"#);
+        message(
+            &mut d,
+            tab.0,
+            WELCOME_URL,
+            r#"{"type":"importBookmarks","browser":"chrome"}"#,
+        );
+        message(&mut d, tab.0, WELCOME_URL, r#"{"type":"openDefaultApps"}"#);
+        assert_eq!(
+            d.take_effects(),
+            vec![
+                Effect::SettingsPage {
+                    tab,
+                    post: SettingsPost::Current
+                },
+                Effect::ImportSources { tab },
+                Effect::ImportBookmarks {
+                    tab,
+                    browser: ImportBrowser::Chrome
+                },
+                Effect::OpenDefaultApps,
+            ]
+        );
+        message(&mut d, tab.0, WELCOME_URL, r#"{"type":"done"}"#);
+        assert!(d.tabs().active().unwrap().is_new_tab_page());
+    }
+
+    #[test]
+    fn done_from_the_settings_page_is_ignored() {
+        let (mut d, _engine) = running();
+        d.execute(Command::OpenSettings);
+        let page = active(&d);
+        message(&mut d, page.0, SETTINGS_URL, r#"{"type":"done"}"#);
+        assert_eq!(d.tabs().active().unwrap().url, SETTINGS_URL);
     }
 
     #[test]

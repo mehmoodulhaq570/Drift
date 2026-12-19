@@ -147,6 +147,11 @@
       </div>
     </section>
 
+    <section aria-labelledby="h-import" id="import" hidden>
+      <h2 id="h-import">Import bookmarks</h2>
+      <div class="card" id="import-sources"></div>
+    </section>
+
     <section aria-labelledby="h-search">
       <h2 id="h-search">Search</h2>
       <div class="card">
@@ -426,6 +431,47 @@
     change({ neverSleepSites: current.neverSleepSites.concat(site) });
   });
 
+  // Import bookmarks (ADR 0021): one row per browser with bookmarks; the answer has no timeout,
+  // a large file takes a while.
+  const importRows = {};
+  function pages(n) { return n === 1 ? '1 bookmark' : n + ' bookmarks'; }
+  function showSources(m) {
+    const found = current && current.inPrivate ? [] : m.sources.filter((s) => typeof s.count === 'number' && s.count > 0);
+    const box = $('import-sources');
+    box.textContent = '';
+    $('import').hidden = found.length === 0;
+    for (const s of found) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const text = document.createElement('div');
+      text.className = 'text';
+      const label = document.createElement('div');
+      label.className = 'label';
+      label.textContent = s.name;
+      const hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.textContent = pages(s.count) + ', added to a folder on the bookmarks bar.';
+      text.append(label, hint);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Import';
+      button.setAttribute('aria-label', 'Import bookmarks from ' + s.name);
+      button.addEventListener('click', () => {
+        button.disabled = true;
+        button.textContent = 'Importing…';
+        webview.postMessage({ type: 'importBookmarks', browser: s.browser });
+      });
+      importRows[s.browser] = button;
+      row.append(text, button);
+      box.append(row);
+    }
+  }
+  function imported(m) {
+    const button = importRows[m.browser];
+    if (button) { button.disabled = false; button.textContent = 'Import'; }
+    toast(typeof m.count === 'number' ? pages(m.count) + ' imported from ' + m.name + '.' : "Couldn't import from " + m.name + '.');
+  }
+
   if (webview) {
     webview.addEventListener('message', (e) => {
       const m = e.data;
@@ -434,12 +480,15 @@
       if (m.type === 'settings') show(m.settings);
       else if (m.type === 'permissions' && Array.isArray(m.sites)) showPermissions(m.sites);
       else if (m.type === 'cleared') cleared(m.ok === true);
+      else if (m.type === 'importSources' && Array.isArray(m.sources)) showSources(m);
+      else if (m.type === 'imported') imported(m);
       else if (m.type === 'rejected') {
         toast("That change couldn't be saved.");
         if (current) show(current);
       }
     });
     send({ type: 'get' });
+    webview.postMessage({ type: 'importSources' });
   } else {
     $('status').textContent = 'Settings can only be changed in Drift.';
   }

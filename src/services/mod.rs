@@ -4,6 +4,7 @@
 pub mod bookmarks;
 pub mod downloads;
 pub mod history;
+pub mod import;
 pub mod permissions;
 pub mod session_writer;
 pub mod worker;

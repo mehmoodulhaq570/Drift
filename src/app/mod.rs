@@ -243,6 +243,8 @@ pub struct Startup {
     engine: Box<dyn Engine>,
     /// Read before the window is shown: the theme decides the backdrop.
     settings: Settings,
+    /// There was no settings file: the first start, drift://welcome opens (ADR 0021).
+    first_run: bool,
     dark: bool,
     mica: bool,
 }
@@ -347,6 +349,8 @@ impl App {
             ms = started.elapsed().as_millis(),
             "startup: engine started"
         );
+        // An InPrivate window never writes settings.toml, so it is never a first start.
+        let first_run = !paths.in_private && !paths.settings.exists();
         let settings = settings::load_or_create(&paths.settings);
         let dark = is_dark(&settings, paths.in_private);
         let mica = platform::window::apply_backdrop(hwnd, dark);
@@ -356,6 +360,7 @@ impl App {
             sink,
             engine,
             settings,
+            first_run,
             dark,
             mica,
         })
@@ -377,9 +382,13 @@ impl App {
             sink,
             engine,
             settings: user_settings,
+            first_run,
             dark,
             mica,
         } = startup;
+        if first_run {
+            info!("first start: opening the welcome page");
+        }
         let prefs = user_settings.resource_preferences.clone();
         info!(mode = ?prefs.mode, ?prefs, "resource preferences loaded");
         let restart = {
@@ -407,6 +416,7 @@ impl App {
             SearchEngine::for_provider(user_settings.search_engine),
             restore,
             open_url,
+            first_run,
             started,
         );
         browser.set_color_scheme(user_settings.theme);
@@ -654,6 +664,9 @@ impl App {
             Effect::ChooseDownloadFolder => self.queue(WindowAction::PickDownloadFolder(
                 download_folder(&self.settings),
             )),
+            Effect::ImportSources { tab } => self.find_import_sources(tab),
+            Effect::ImportBookmarks { tab, browser } => self.import_bookmarks(tab, browser),
+            Effect::OpenDefaultApps => platform::shell::open_default_apps(),
             Effect::DownloadChanged(id) => self.on_download_changed(id),
             Effect::ShowDownloads { toggle } => self.show_downloads(toggle),
             Effect::OpenFile { path, show } => self.open_file(&path, show),
@@ -735,6 +748,22 @@ impl App {
                 }
                 Reply::Downloads { to, rows } => self.on_downloads_list(to.tab, rows),
                 Reply::DownloadFile { path, show } => self.open_file(&path, show),
+                Reply::ImportSources {
+                    tab,
+                    sources,
+                    default_browser,
+                } => self.on_import_sources(tab, &sources, default_browser),
+                Reply::Imported {
+                    tab,
+                    browser,
+                    added,
+                    snapshot,
+                } => {
+                    if let Some(snapshot) = snapshot {
+                        self.on_bookmarks(*snapshot);
+                    }
+                    self.on_imported(tab, browser, added);
+                }
                 Reply::DownloadKept { key, path } => {
                     self.browser.on_download_kept(key, path);
                     self.apply_effects();

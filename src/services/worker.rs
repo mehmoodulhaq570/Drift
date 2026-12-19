@@ -23,11 +23,13 @@ use rusqlite::Connection;
 use tracing::{error, info, warn};
 
 use crate::{
-    models::{DownloadId, PermissionKind, PermissionState, TabId, url_host},
+    models::{DownloadId, ImportBrowser, PermissionKind, PermissionState, TabId, url_host},
+    platform,
     services::{
         bookmarks::{self, BookmarkWrite, Snapshot},
         downloads::{self, DownloadRow, DownloadWrite},
         history::{self, Candidate, HistoryPage, HistoryQuery, HistoryWrite},
+        import,
         permissions::{self, SitePermission},
         zoom,
     },
@@ -117,6 +119,18 @@ pub enum Job {
         id: i64,
         show: bool,
     },
+    /// Which browsers have bookmarks to import, for the page in `tab` (ADR 0021). Runs even
+    /// without a database.
+    ImportSources {
+        tab: TabId,
+        local_app_data: PathBuf,
+    },
+    /// Imports `browser`'s bookmarks into a new folder on the bar.
+    ImportBookmarks {
+        tab: TabId,
+        browser: ImportBrowser,
+        local_app_data: PathBuf,
+    },
 }
 
 impl Job {
@@ -141,6 +155,8 @@ impl Job {
             Self::DownloadsQuery { .. } => "downloads query",
             Self::DownloadFile { .. } => "download file",
             Self::KeepDownload { .. } => "keep download",
+            Self::ImportSources { .. } => "find bookmarks to import",
+            Self::ImportBookmarks { .. } => "import bookmarks",
         }
     }
 }
@@ -192,6 +208,21 @@ pub enum Reply {
     },
     /// The file of a download in the list, to open (or show, if `show`).
     DownloadFile { path: String, show: bool },
+    /// For the page in `tab`: each browser's bookmark count (`None`: nothing to import), and
+    /// whether Drift is the default browser.
+    ImportSources {
+        tab: TabId,
+        sources: Vec<(ImportBrowser, Option<usize>)>,
+        default_browser: bool,
+    },
+    /// For the page in `tab`: the pages imported (`None`: failed or nothing to import), and the
+    /// new bookmarks if any were.
+    Imported {
+        tab: TabId,
+        browser: ImportBrowser,
+        added: Option<usize>,
+        snapshot: Option<Box<Snapshot>>,
+    },
 }
 
 type Replies = Arc<Mutex<Vec<Reply>>>;
@@ -256,6 +287,13 @@ impl ServiceWorker {
                             if let Err(e) = std::fs::write(&path, html) {
                                 warn!(error = %e, "couldn't write an internal page");
                             }
+                        }
+                        Ok(Job::ImportSources {
+                            tab,
+                            local_app_data,
+                        }) => {
+                            lock(&out).push(import_sources(tab, &local_app_data));
+                            notify();
                         }
                         Ok(job) => {
                             if let Some(reply) = run(conn.as_mut(), &job) {
@@ -443,6 +481,14 @@ fn failed(job: &Job) -> Option<Reply> {
             path: None,
         }),
         Job::ClearDownloads { .. } => Some(Reply::DownloadsCleared(Vec::new())),
+        // Run by the thread loop itself.
+        Job::ImportSources { .. } => None,
+        Job::ImportBookmarks { tab, browser, .. } => Some(Reply::Imported {
+            tab: *tab,
+            browser: *browser,
+            added: None,
+            snapshot: None,
+        }),
         Job::HistoryQuery { to, .. } | Job::HistoryDelete { to, .. } => Some(Reply::History {
             to: *to,
             reply: HistoryReply::Failed,
@@ -483,7 +529,33 @@ fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
             None
         }
         // Run by the thread loop itself, database or not.
-        Job::SaveSettings { .. } | Job::WritePage { .. } => None,
+        Job::SaveSettings { .. } | Job::WritePage { .. } | Job::ImportSources { .. } => None,
+        Job::ImportBookmarks {
+            tab,
+            browser,
+            local_app_data,
+        } => {
+            let file = import::bookmarks_file(local_app_data, *browser);
+            let added = match import::read(&file) {
+                Some(found) if found.pages > 0 => {
+                    let title = format!("Imported from {}", browser.name());
+                    let added = bookmarks::import(conn, &title, &found, now)?;
+                    info!(added, browser = browser.name(), "bookmarks imported");
+                    Some(added)
+                }
+                _ => None,
+            };
+            let snapshot = match added {
+                Some(_) => Some(Box::new(bookmarks::snapshot(conn)?)),
+                None => None,
+            };
+            Some(Reply::Imported {
+                tab: *tab,
+                browser: *browser,
+                added,
+                snapshot,
+            })
+        }
         Job::Bookmarks(write) => {
             bookmarks::apply(conn, write, now)?;
             Some(Reply::Bookmarks(Box::new(bookmarks::snapshot(conn)?)))
@@ -552,6 +624,21 @@ fn execute(conn: &mut Connection, job: &Job, now: i64) -> Outcome {
             })
         }
     })
+}
+
+fn import_sources(tab: TabId, local_app_data: &std::path::Path) -> Reply {
+    let sources = ImportBrowser::ALL
+        .into_iter()
+        .map(|browser| {
+            let found = import::read(&import::bookmarks_file(local_app_data, browser));
+            (browser, found.map(|f| f.pages).filter(|&n| n > 0))
+        })
+        .collect();
+    Reply::ImportSources {
+        tab,
+        sources,
+        default_browser: platform::shell::is_default_browser(),
+    }
 }
 
 fn unix_ms() -> i64 {

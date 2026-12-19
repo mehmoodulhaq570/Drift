@@ -10,7 +10,10 @@ use tracing::debug;
 
 use crate::{
     models::url_host,
-    services::history::{self, Candidate, clean_title, recordable_url},
+    services::{
+        history::{self, Candidate, clean_title, recordable_url},
+        import::{self, Imported},
+    },
 };
 
 /// The bookmarks bar folder.
@@ -190,14 +193,90 @@ fn insert(
     title: &str,
     url: Option<&str>,
     now: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<i64> {
     let position = child_count(tx, parent)?;
+    insert_at(tx, parent, position, kind, title, url, now)
+}
+
+/// Inserts at `position`, which must be the end of `parent`; returns the new id.
+fn insert_at(
+    tx: &Transaction,
+    parent: i64,
+    position: i64,
+    kind: i64,
+    title: &str,
+    url: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<i64> {
     tx.execute(
         "INSERT INTO bookmarks (parent_id, kind, title, url, position, created)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![parent, kind, title, url, position, now],
     )?;
-    Ok(())
+    Ok(tx.last_insert_rowid())
+}
+
+/// Adds bookmarks from another browser in a new folder `title` at the end of the bar: the
+/// bar's bookmarks, then "Other bookmarks" and "Mobile bookmarks" as folders in it (ADR 0021).
+/// Returns the pages added; nothing at all is added if there are none.
+pub fn import(
+    conn: &mut Connection,
+    title: &str,
+    imported: &Imported,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    if imported.pages == 0 {
+        return Ok(0);
+    }
+    let tx = conn.transaction()?;
+    let folder = insert(&tx, BAR, KIND_FOLDER, &clean_title(title), None, now)?;
+    let mut added = 0;
+    let mut position = insert_items(&tx, folder, 0, &imported.bar, now, &mut added)?;
+    for (name, items) in [
+        ("Other bookmarks", &imported.other),
+        ("Mobile bookmarks", &imported.mobile),
+    ] {
+        if !items.is_empty() {
+            let sub = insert_at(&tx, folder, position, KIND_FOLDER, name, None, now)?;
+            position += 1;
+            insert_items(&tx, sub, 0, items, now, &mut added)?;
+        }
+    }
+    tx.commit()?;
+    Ok(added)
+}
+
+/// Inserts `items` into the empty end of `parent` from `position`; returns the next position.
+fn insert_items(
+    tx: &Transaction,
+    parent: i64,
+    mut position: i64,
+    items: &[import::Item],
+    now: i64,
+    added: &mut usize,
+) -> rusqlite::Result<i64> {
+    for item in items {
+        match item {
+            import::Item::Page { title, url } => {
+                let title = clean_title(title);
+                let title = if title.is_empty() { url.clone() } else { title };
+                insert_at(tx, parent, position, KIND_PAGE, &title, Some(url), now)?;
+                *added += 1;
+            }
+            import::Item::Folder { title, children } => {
+                let title = clean_title(title);
+                let title = if title.is_empty() {
+                    "New folder".to_owned()
+                } else {
+                    title
+                };
+                let id = insert_at(tx, parent, position, KIND_FOLDER, &title, None, now)?;
+                insert_items(tx, id, 0, children, now, added)?;
+            }
+        }
+        position += 1;
+    }
+    Ok(position)
 }
 
 /// Shifts the bookmarks after `position` in `parent` back by one.
@@ -460,6 +539,46 @@ mod tests {
         };
         apply(conn, &write, 1).unwrap();
         conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn import_adds_one_folder_at_the_end_of_the_bar() {
+        let mut conn = db::open_in_memory();
+        add(&mut conn, BAR, "mine", "https://mine.test/");
+        let page = |title: &str, url: &str| import::Item::Page {
+            title: title.into(),
+            url: url.into(),
+        };
+        let imported = Imported {
+            bar: vec![
+                page("GitHub", "https://github.com/"),
+                import::Item::Folder {
+                    title: "Work".into(),
+                    children: vec![page("", "https://docs.rs/")],
+                },
+            ],
+            other: vec![page("Example", "https://example.com/")],
+            mobile: Vec::new(),
+            pages: 3,
+        };
+        assert_eq!(
+            import(&mut conn, "Imported from Edge", &imported, 5).unwrap(),
+            3
+        );
+        let s = snapshot(&conn).unwrap();
+        assert_eq!(titles(&s.bar), ["mine", "Imported from Edge"]);
+        let folder = &s.bar.children[1];
+        assert_eq!(titles(folder), ["GitHub", "Work", "Other bookmarks"]);
+        assert_eq!(titles(&folder.children[1]), ["https://docs.rs/"]);
+        assert_eq!(titles(&folder.children[2]), ["Example"]);
+        assert!(s.urls.contains("https://example.com/"));
+        assert_dense(&conn);
+
+        assert_eq!(
+            import(&mut conn, "Empty", &Imported::default(), 6).unwrap(),
+            0
+        );
+        assert_eq!(snapshot(&conn).unwrap().bar.children.len(), 2);
     }
 
     fn titles(b: &Bookmark) -> Vec<&str> {

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="color-scheme" content="light dark">
+<title>Welcome to Drift</title>
+<style>
+  /* Tokens: docs/design/tokens.md (light / dark), as on drift://settings. */
+  :root {
+    --page: #FFFFFF; --text: #16171A; --text2: #5A5E66; --tile: #F1F2F4; --line: rgba(0,0,0,0.07);
+    --hover: rgba(0,0,0,0.045); --accent: #5B5BF0; --accent-soft: #ECECFE; --on-soft: #3D3DC4;
+    --input: #FFFFFF; --ring: rgba(0,0,0,0.12);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #16171A; --text: #F3F4F6; --text2: #A6ABB3; --tile: #24262B; --line: rgba(255,255,255,0.07);
+      --hover: rgba(255,255,255,0.06); --accent: #8E8EFF; --accent-soft: rgba(142,142,255,0.16);
+      --on-soft: #B9B9FF; --input: #24262B; --ring: rgba(255,255,255,0.14);
+    }
+  }
+  html, body { margin: 0; background: var(--page); color: var(--text); }
+  body {
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; font-size: 13px;
+    line-height: 18px; padding: 56px 40px 40px; box-sizing: border-box; max-width: 600px; margin: 0 auto;
+  }
+  h1 {
+    margin: 0 0 6px; font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    font-size: 30px; line-height: 36px; font-weight: 600; letter-spacing: -0.01em;
+  }
+  .lead { margin: 0 0 32px; color: var(--text2); font-size: 14px; line-height: 20px; }
+  h2 { margin: 0 0 8px; padding: 0 4px; font-size: 14px; line-height: 20px; font-weight: 600; }
+  section { margin-bottom: 28px; }
+  section[hidden] { display: none; }
+  .card { background: var(--tile); border-radius: 12px; padding: 4px 16px; }
+  .row { display: flex; align-items: center; gap: 16px; min-height: 52px; padding: 8px 0; box-sizing: border-box; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .text { flex: 1; min-width: 0; }
+  .label { font-weight: 600; }
+  .hint { color: var(--text2); margin-top: 2px; }
+  select {
+    font: inherit; height: 32px; border-radius: 8px; border: none; padding: 0 6px 0 10px; min-width: 160px;
+    background: var(--input); color: var(--text); box-shadow: 0 0 0 1px var(--ring); outline: none; cursor: pointer;
+  }
+  select:focus { box-shadow: 0 0 0 2px var(--accent); }
+  .segmented { display: inline-flex; padding: 2px; border-radius: 10px; background: var(--input); box-shadow: 0 0 0 1px var(--ring); }
+  .segmented button { height: 28px; border-radius: 8px; padding: 0 14px; }
+  .segmented button[aria-pressed=true] { background: var(--accent-soft); color: var(--on-soft); font-weight: 600; }
+  button {
+    font: inherit; border: none; border-radius: 14px; height: 28px; padding: 0 14px; cursor: pointer;
+    background: transparent; color: inherit;
+  }
+  button:hover { background: var(--hover); }
+  button.soft { background: var(--accent-soft); color: var(--on-soft); font-weight: 600; }
+  button.primary { background: var(--accent); color: #FFFFFF; font-weight: 600; height: 32px; padding: 0 20px; border-radius: 16px; }
+  button.primary:hover { filter: brightness(1.08); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .done { display: flex; justify-content: flex-end; margin-top: 8px; }
+  #status { color: var(--text2); text-align: center; padding: 48px 0; margin: 0; }
+  #status[hidden], #content[hidden] { display: none; }
+  @media (max-width: 640px) { body { padding: 32px 16px; } }
+</style>
+</head>
+<body>
+  <h1>Welcome to Drift</h1>
+  <p class="lead">A few choices to start with. You can change all of them later in Settings.</p>
+  <p id="status" aria-live="polite">Loading…</p>
+  <div id="content" hidden>
+    <section aria-labelledby="h-look">
+      <h2 id="h-look">Look and search</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="label" id="l-theme">Theme</div></div>
+          <div class="segmented" role="group" aria-labelledby="l-theme" id="theme">
+            <button type="button" data-value="system">System</button>
+            <button type="button" data-value="light">Light</button>
+            <button type="button" data-value="dark">Dark</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="text"><label class="label" for="searchEngine">Search engine</label>
+            <div class="hint">Used in the address bar and on the new-tab page.</div></div>
+          <select id="searchEngine">
+            <option value="google">Google</option>
+            <option value="bing">Bing</option>
+            <option value="duck_duck_go">DuckDuckGo</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-import" id="import" hidden>
+      <h2 id="h-import">Bring your bookmarks</h2>
+      <div class="card" id="import-sources"></div>
+    </section>
+
+    <section aria-labelledby="h-default" id="default" hidden>
+      <h2 id="h-default">Default browser</h2>
+      <div class="card">
+        <div class="row">
+          <div class="text"><div class="label">Open links in Drift</div>
+            <div class="hint">Windows opens Default apps, where you pick Drift.</div></div>
+          <button type="button" class="soft" id="make-default">Make default</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="done"><button type="button" class="primary" id="done">Start browsing</button></div>
+  </div>
+<script>
+  'use strict';
+  // Same messages as drift://settings (src/ui/settings_page.rs, ADR 0013 and 0021): changes are
+  // answered with the full settings; import sources and results come back as their own messages.
+  if (window.top !== window.self) throw new Error('drift://welcome can only be opened as a page');
+  const webview = window.chrome && window.chrome.webview;
+  const $ = (id) => document.getElementById(id);
+  const buttons = {};   // browser -> its Import button and hint
+
+  function send(message) { if (webview) webview.postMessage(message); }
+  function change(changes) { send({ type: 'change', changes }); }
+  function pages(n) { return n === 1 ? '1 bookmark' : n + ' bookmarks'; }
+
+  function show(s) {
+    $('status').hidden = true;
+    $('content').hidden = false;
+    for (const b of $('theme').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.value === s.theme));
+    $('searchEngine').value = s.searchEngine;
+    // An InPrivate window doesn't import (its bookmarks are the normal window's).
+    if (s.inPrivate) $('import').remove();
+  }
+
+  function showSources(m) {
+    const box = $('import-sources');
+    if (!box) return;
+    box.textContent = '';
+    const found = m.sources.filter((s) => typeof s.count === 'number' && s.count > 0);
+    $('import').hidden = found.length === 0;
+    for (const s of found) {
+      const row = document.createElement('div');
+      row.className = 'row';
+      const text = document.createElement('div');
+      text.className = 'text';
+      const label = document.createElement('div');
+      label.className = 'label';
+      label.textContent = 'From ' + s.name;
+      const hint = document.createElement('div');
+      hint.className = 'hint';
+      hint.textContent = pages(s.count) + ', added to a folder on the bookmarks bar.';
+      text.append(label, hint);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'soft';
+      button.textContent = 'Import';
+      button.setAttribute('aria-label', 'Import bookmarks from ' + s.name);
+      button.addEventListener('click', () => {
+        button.disabled = true;
+        button.textContent = 'Importing…';
+        send({ type: 'importBookmarks', browser: s.browser });
+      });
+      buttons[s.browser] = { button, hint };
+      row.append(text, button);
+      box.append(row);
+    }
+    $('default').hidden = m.defaultBrowser === true;
+  }
+
+  function imported(m) {
+    const b = buttons[m.browser];
+    if (!b) return;
+    if (typeof m.count === 'number') {
+      b.button.textContent = 'Imported';
+      b.hint.textContent = pages(m.count) + ' added.';
+    } else {
+      b.button.disabled = false;
+      b.button.textContent = 'Try again';
+      b.hint.textContent = "Couldn't import from " + m.name + '.';
+    }
+  }
+
+  for (const b of $('theme').querySelectorAll('button')) b.addEventListener('click', () => change({ theme: b.dataset.value }));
+  $('searchEngine').addEventListener('change', (e) => change({ searchEngine: e.target.value }));
+  $('make-default').addEventListener('click', () => send({ type: 'openDefaultApps' }));
+  $('done').addEventListener('click', () => send({ type: 'done' }));
+
+  if (webview) {
+    webview.addEventListener('message', (e) => {
+      const m = e.data;
+      if (!m || typeof m !== 'object') return;
+      if (m.type === 'settings') show(m.settings);
+      else if (m.type === 'importSources' && Array.isArray(m.sources)) showSources(m);
+      else if (m.type === 'imported') imported(m);
+    });
+    send({ type: 'get' });
+    send({ type: 'importSources' });
+  } else {
+    $('status').textContent = 'This page only works in Drift.';
+  }
+</script>
+</body>
+</html>
