@@ -16,8 +16,19 @@
 .EXAMPLE
   pwsh scripts/build-installer.ps1
   pwsh scripts/build-installer.ps1 -Version 0.5.1
+  pwsh scripts/build-installer.ps1 -CertificateThumbprint 0123ABCD...
+.PARAMETER CertificateThumbprint
+  Signs drift.exe, the MSI, the bundle's engine and the bundle with this code-signing certificate
+  from the current user's or the machine's certificate store (signtool /sha1), with an RFC 3161
+  timestamp. Without it the build is unsigned and Windows SmartScreen warns on install.
+.PARAMETER TimestampUrl
+  Timestamp server for signing. Defaults to DigiCert's.
 #>
-param([string]$Version)
+param(
+    [string]$Version,
+    [string]$CertificateThumbprint,
+    [string]$TimestampUrl = 'http://timestamp.digicert.com'
+)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."
 Set-Location $root
@@ -39,7 +50,24 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit $LASTEXITCODE)" }
 }
 
+# signtool from the newest installed Windows SDK; only needed when signing.
+$signtool = $null
+if ($CertificateThumbprint) {
+    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName | Select-Object -Last 1
+    if (-not $signtool) { throw 'signtool.exe not found: install the Windows SDK' }
+}
+function Invoke-Sign {
+    param([string]$File)
+    if (-not $signtool) { return }
+    Invoke-Checked "sign $(Split-Path $File -Leaf)" {
+        & $signtool.FullName sign /sha1 $CertificateThumbprint /fd sha256 /tr $TimestampUrl /td sha256 `
+            /d 'Drift' $File
+    }
+}
+
 Write-Host "Building Drift $Version installer"
+if (-not $CertificateThumbprint) { Write-Warning 'No -CertificateThumbprint: the installer is unsigned' }
 Invoke-Checked 'dotnet tool restore' { dotnet tool restore }
 foreach ($ext in $extensions) {
     Invoke-Checked "wix extension add $ext" { dotnet wix extension add -g "$ext/$wixVersion" }
@@ -48,6 +76,7 @@ foreach ($ext in $extensions) {
 Invoke-Checked 'cargo build --release' { cargo build --release }
 $exe = Join-Path $root 'target\release\drift.exe'
 $pdb = Join-Path $root 'target\release\drift.pdb'
+Invoke-Sign $exe
 
 $cache = Join-Path $root 'target\installer\cache'
 New-Item -ItemType Directory -Force $cache | Out-Null
@@ -91,10 +120,20 @@ Invoke-Checked 'wix build (MSI)' {
         -d "LicenseText=$(Join-Path $root 'LICENSE')" -d "NoticeText=$(Join-Path $root 'NOTICE')" `
         -d "ThirdPartyNotices=$notices"
 }
+Invoke-Sign $msi
 Invoke-Checked 'wix build (bundle)' {
     dotnet wix build installer\bundle.wxs -arch x64 -o $setup @extArgs `
         -d "Version=$Version" -d "MsiFile=$msi" -d "WebView2Setup=$bootstrapper" -d "IconFile=$icon" `
         -d "LicenseFile=$(Join-Path $root 'installer\license.rtf')"
+}
+if ($signtool) {
+    # A bundle is signed twice: its engine (detached, signed, put back), then the whole file.
+    $engine = Join-Path $out 'engine.exe'
+    Invoke-Checked 'wix burn detach' { dotnet wix burn detach $setup -engine $engine }
+    Invoke-Sign $engine
+    Invoke-Checked 'wix burn reattach' { dotnet wix burn reattach $setup -engine $engine -o $setup }
+    Remove-Item $engine
+    Invoke-Sign $setup
 }
 Copy-Item $pdb $out -Force
 # wix leaves .wixpdb files next to its outputs; they aren't needed.

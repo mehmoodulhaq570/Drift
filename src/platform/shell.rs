@@ -206,7 +206,7 @@ pub fn show_in_folder(path: &Path) {
 }
 
 /// Runs a shell call on its own STA thread (shell calls need COM).
-fn in_background(work: impl FnOnce() + Send + 'static) {
+pub(super) fn in_background(work: impl FnOnce() + Send + 'static) {
     let spawned = std::thread::Builder::new()
         .name("shell".into())
         .spawn(move || {

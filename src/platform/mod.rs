@@ -5,6 +5,7 @@ pub mod canvas;
 pub mod clock;
 pub mod crash;
 pub mod instance;
+pub mod jump_list;
 pub mod keyboard;
 pub mod paths;
 pub mod process;

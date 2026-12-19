@@ -97,7 +97,8 @@ Compare against Chrome and Edge on the same machine, same site set, same tab cou
 - **0.3 Tab management**: done (`docs/benchmarks/0.3.md`) — lifecycle in `tabs/lifecycle.rs`, session in `session.toml`
 - **0.4 Memory optimization**: done (`docs/benchmarks/0.4.md`, 1.0 targets in ARCHITECTURE.md §16.3)
 - **0.5 Services**: done — history, bookmarks, downloads, permissions, privacy, settings page, InPrivate (ADRs 0008–0018)
-- **1.0 Release** ← next: installer, runtime check/bootstrap, crash handling, published benchmarks
+- **0.9 Beta**: done — crash handling, installer, first run, jump list, signing step (ADRs 0019–0021); GitHub pre-release
+- **1.0 Release** ← next: release checks (clean installs, soak test, code signing, published benchmarks)
 
 ## Out of scope (for now)
 
