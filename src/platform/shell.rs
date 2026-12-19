@@ -15,8 +15,9 @@ use windows::{
         },
         UI::{
             Shell::{
-                FOLDERID_Downloads, FOS_FORCEFILESYSTEM, FOS_NOREADONLYRETURN, FOS_OVERWRITEPROMPT,
-                FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
+                ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW, FOLDERID_Downloads,
+                FOS_FORCEFILESYSTEM, FOS_NOREADONLYRETURN, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS,
+                FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog,
                 ILCreateFromPathW, ILFree, IShellItem, KNOWN_FOLDER_FLAG,
                 SHCreateItemFromParsingName, SHGetKnownFolderPath, SHOpenFolderAndSelectItems,
                 SIGDN_FILESYSPATH, ShellExecuteW,
@@ -24,7 +25,7 @@ use windows::{
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
     },
-    core::{HSTRING, w},
+    core::{HSTRING, PWSTR, w},
 };
 
 /// The user's Downloads folder (it can be moved, so it is looked up, not built from the profile).
@@ -124,6 +125,49 @@ pub fn open(path: &Path) {
             warn!(code = result.0 as usize, "couldn't open the file");
         }
     });
+}
+
+/// Opens a web page in the default browser and waits for the hand-off, for use while Drift is
+/// about to exit (a background thread could be cut off).
+pub fn open_url_now(url: &str) {
+    // When Drift is the default browser the page would start Drift again, so Edge opens it.
+    let url = if default_browser_is_this_exe() {
+        HSTRING::from(format!("microsoft-edge:{url}"))
+    } else {
+        HSTRING::from(url)
+    };
+    // SAFETY: valid strings; the shell only reads them during the call.
+    let result = unsafe { ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL) };
+    // ShellExecuteW returns a value greater than 32 on success.
+    if result.0 as usize <= 32 {
+        warn!(code = result.0 as usize, "couldn't open the page");
+    }
+}
+
+/// Whether `https` links open in this executable.
+fn default_browser_is_this_exe() -> bool {
+    let Ok(this) = std::env::current_exe() else {
+        return false;
+    };
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: buf and len describe a writable buffer that outlives the call.
+    let found = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_EXECUTABLE,
+            w!("https"),
+            None,
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    if found.is_err() {
+        return false;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let exe = String::from_utf16_lossy(&buf[..end]);
+    exe.eq_ignore_ascii_case(&this.to_string_lossy())
 }
 
 /// Opens the file's folder in Explorer with the file selected.

@@ -610,6 +610,15 @@ impl Dispatcher {
             }
             Command::FocusAddressBar => self.effects.push(Effect::EditAddress),
             Command::NewTab => self.open_tab(NEW_TAB_URL.to_owned()),
+            Command::OpenFromOtherProgram(arg) => {
+                let url = navigation::resolve_argument(&arg, &self.search)
+                    .map(|r| r.into_url())
+                    .unwrap_or_else(|_| NEW_TAB_URL.to_owned());
+                let id = self.tabs.open(url);
+                self.set_next_visit(id, VisitSource::Link);
+                info!(tab = ?id, tabs = self.tabs.len(), "tab opened from another program");
+                self.activate_tab(id);
+            }
             Command::NewInPrivateWindow => self.effects.push(Effect::OpenInPrivateWindow),
             Command::OpenHistory => self.show_internal_page(HISTORY_URL),
             Command::OpenBookmarks => self.show_internal_page(BOOKMARKS_URL),
@@ -2218,6 +2227,22 @@ mod tests {
         d.execute(Command::Navigate("javascript:alert(1)".into()));
         assert!(engine.take_calls().is_empty());
         assert_eq!(d.take_effects(), vec![Effect::EditAddress]);
+    }
+
+    #[test]
+    fn a_link_from_another_program_opens_in_a_new_active_tab() {
+        let (mut d, _engine) = running();
+        d.execute(Command::OpenFromOtherProgram(
+            "https://example.com/a".into(),
+        ));
+        let tab = d.tabs().active().map(|t| (t.id, t.url.clone()));
+        assert_eq!(tab, Some((TabId(2), "https://example.com/a".to_owned())));
+        // Scripts are refused like in the address bar; an empty argument is a new tab.
+        d.execute(Command::OpenFromOtherProgram("javascript:alert(1)".into()));
+        d.execute(Command::OpenFromOtherProgram(String::new()));
+        let urls: Vec<_> = d.tabs().iter().map(|t| t.url.clone()).collect();
+        assert_eq!(&urls[2..], [NEW_TAB_URL, NEW_TAB_URL]);
+        assert_eq!(d.tabs().active_id(), Some(TabId(4)));
     }
 
     #[test]

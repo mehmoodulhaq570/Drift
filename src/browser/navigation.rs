@@ -108,6 +108,40 @@ pub fn resolve(input: &str, search: &SearchEngine) -> Result<Resolved, InputErro
     Ok(Resolved::Search(search.url_for(text)))
 }
 
+/// A command-line argument: a link from another program, or a file path from Explorer.
+pub fn resolve_argument(arg: &str, search: &SearchEngine) -> Result<Resolved, InputError> {
+    match file_url_for_path(arg.trim()) {
+        Some(url) => Ok(Resolved::Url(url)),
+        None => resolve(arg, search),
+    }
+}
+
+/// `C:\a b\x.html` → `file:///C:/a%20b/x.html`, `\\server\share\x.html` → `file://server/share/x.html`.
+fn file_url_for_path(text: &str) -> Option<String> {
+    let b = text.as_bytes();
+    let (prefix, rest) = if b.len() >= 3
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && matches!(b[2], b'\\' | b'/')
+    {
+        ("file:///", text)
+    } else {
+        ("file://", text.strip_prefix(r"\\")?)
+    };
+    let mut url = String::from(prefix);
+    for c in rest.chars() {
+        match c {
+            '\\' => url.push('/'),
+            ' ' => url.push_str("%20"),
+            '%' => url.push_str("%25"),
+            '#' => url.push_str("%23"),
+            '?' => url.push_str("%3F"),
+            c => url.push(c),
+        }
+    }
+    Some(url)
+}
+
 /// The host part of scheme-less input: everything before the path, minus a numeric port.
 fn host_of(text: &str) -> &str {
     let authority = text.split(['/', '?', '#']).next().unwrap_or(text);
@@ -162,6 +196,23 @@ mod tests {
 
     fn url(s: &str) -> Result<Resolved, InputError> {
         Ok(Resolved::Url(s.to_owned()))
+    }
+
+    #[test]
+    fn file_paths_from_explorer_become_file_urls() {
+        let arg = |a| resolve_argument(a, &SearchEngine::GOOGLE);
+        assert_eq!(
+            arg(r"C:\My Docs\a#1.html"),
+            url("file:///C:/My%20Docs/a%231.html")
+        );
+        assert_eq!(arg("d:/x/100%.htm"), url("file:///d:/x/100%25.htm"));
+        assert_eq!(
+            arg(r"\\server\share\page.html"),
+            url("file://server/share/page.html")
+        );
+        // Links and typed text resolve as in the address bar.
+        assert_eq!(arg("https://example.com"), url("https://example.com"));
+        assert_eq!(arg("example.com"), url("https://example.com"));
     }
 
     fn search(q: &str) -> Result<Resolved, InputError> {

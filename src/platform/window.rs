@@ -782,7 +782,16 @@ pub fn stop_timer(hwnd: HWND, id: usize) {
     let _ = unsafe { KillTimer(Some(hwnd), id) };
 }
 
+/// A failed start destroys the main window, which posts `WM_QUIT`; a message box would see it and
+/// close at once, before the user could read it.
+fn drop_pending_quit() {
+    let mut msg = MSG::default();
+    // SAFETY: msg is a valid out-parameter; only WM_QUIT is removed from this thread's queue.
+    let _ = unsafe { PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE) };
+}
+
 pub fn error_dialog(owner: Option<HWND>, text: &str) {
+    drop_pending_quit();
     // SAFETY: strings outlive the modal call.
     unsafe {
         MessageBoxW(
@@ -792,4 +801,19 @@ pub fn error_dialog(owner: Option<HWND>, text: &str) {
             MB_OK | MB_ICONERROR,
         );
     }
+}
+
+/// An error with a Yes/No question. True when the user picks Yes.
+pub fn error_question(owner: Option<HWND>, text: &str) -> bool {
+    drop_pending_quit();
+    // SAFETY: strings outlive the modal call.
+    let answer = unsafe {
+        MessageBoxW(
+            owner,
+            &HSTRING::from(text),
+            w!("Drift"),
+            MB_YESNO | MB_ICONERROR,
+        )
+    };
+    answer == IDYES
 }

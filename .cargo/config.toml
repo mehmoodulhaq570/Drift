@@ -1,0 +1,3 @@
+# Link the C runtime into drift.exe so the installer needs no VC++ Redistributable (ADR 0020).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -700,7 +700,7 @@ on exit. Contains the active index and per-tab `{ url, title, pinned, muted }`; 
 
 | Failure | Response |
 |---|---|
-| Runtime missing | Native dialog with download link (0.1); bundled bootstrapper (1.0) |
+| Runtime missing | Setup installs it with Microsoft's bootstrapper; if it is removed later, a dialog offers the download page (ADR 0020) |
 | Environment creation fails | Dialog + log; exit cleanly |
 | Renderer crash (`ProcessFailed`, render process exited) | Mark tab crashed, show internal error page with Reload |
 | Browser process exited | Recreate environment, recreate live tabs from records; more than 3 times in 2 minutes: dialog and exit (ADR 0019) |
@@ -788,7 +788,7 @@ machine as Chrome and Edge, Normal pressure, median of 3 clean rounds. Each targ
 - **Manifest** (via `build.rs`): Per-Monitor V2 DPI awareness, Common Controls v6, supported OS GUIDs, `asInvoker`.
 - **Release profile:** `lto = "thin"`, `codegen-units = 1`, `panic = "abort"` considered after crash handling lands, `strip = "symbols"` with PDBs kept for crash analysis.
 - **CI** (GitHub Actions, `windows-latest`): fmt, clippy, unit tests, build release; engine tests on a schedule.
-- **Installer (1.0):** MSIX or WiX MSI (decided by ADR), per-user install, WebView2 Evergreen bootstrapper, file/URL associations, default-browser registration.
+- **Installer (1.0):** per-user WiX MSI inside a bundle that installs the WebView2 Runtime when missing; file/URL associations, default-browser registration, one Drift process per profile (ADR 0020). Build: `scripts/build-installer.ps1`.
 - **Updates:** post-1.0 decision.
 
 ---

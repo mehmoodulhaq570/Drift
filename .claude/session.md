@@ -78,7 +78,30 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   125 → 150 → 175 → 125% (DisplayConfigSetDeviceInfo, restores the original) while Drift runs. DPI
   follows (120/144/168), window keeps 1152×592 DIP, page area 92 DIP from the top at every scale,
   175% screenshot sharp. **Still not checked: two physical monitors** (drag across, different DPIs).
-- Next: step 2 installer (ADR first: MSIX vs WiX MSI).
+- Step 1 merged to main as PR #4.
+- Step 2 installer done (2026-12-18, branch `1.0-installer`, ADR 0020, not pushed): WiX 5.0.2 local
+  dotnet tool; `installer/drift.wxs` per-user MSI (`%LOCALAPPDATA%\Programs\Drift`, Start menu, HKCU
+  browser registration, MajorUpgrade, hidden from ARP); `installer/bundle.wxs` (WebView2 `pv` registry
+  check → bootstrapper `/silent /install`, not vital; rtfLicense theme with `license.rtf`);
+  `scripts/build-installer.ps1 [-Version]` → `target\installer\<v>\` + drift.pdb. Static CRT
+  (`.cargo/config.toml`). Single instance per profile (`platform/instance.rs`, mutex + WM_COPYDATA,
+  `Command::OpenFromOtherProgram`), `.html` paths → file URLs (`navigation::resolve_argument`).
+  Runtime-missing dialog Yes/No opens the download page (Edge if Drift is default). Fixed: startup error
+  dialogs closed at once (pending WM_QUIT from destroying the window).
+  Real app: `crashtest\install_test.py` install 12/12, run 8/8, upgrade 0.5.0→0.5.1 12/12 + run 8/8,
+  uninstall 14/14 (profile kept, Package Cache clean); Settings lists Drift under Default apps (not set
+  as default: the user's click). Runtime-missing dialog checked with
+  `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER=C:\no-such-webview2` (`runtime_missing.py`); Yes not clicked.
+  **Not checked:** bootstrapper on a machine without WebView2 (needs a clean VM), SmartScreen (unsigned).
+  The test left a fresh profile in `%LOCALAPPDATA%\Drift` (no real data existed before).
+- WiX gotchas: Bal 5.0.2 package's DLL is `WixToolset.BootstrapperApplications.wixext.dll` (passed by
+  path); the standard BA needs a license file or URL.
+- Next: step 3 first run.
+
+- License (2026-12-19): Apache-2.0 only (`LICENSE`, `NOTICE`, `Cargo.toml`). Setup installs LICENSE.txt,
+  NOTICE.txt, THIRD-PARTY-NOTICES.html (cargo-about, `installer/about.toml` accepts Apache-2.0, MIT,
+  Unicode-3.0, Zlib; build fails on any other). `cargo-about` needs `--features cli` to install.
+  install_test.py install 12/12, run 8/8, uninstall 14/14. Setup's license page text not looked at.
 
 Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.
