@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   bookmarks from Chrome or Edge, and open Windows' Default apps page to make Drift the default browser.
   Imported bookmarks go into a new folder on the bookmarks bar. Import is also on `drift://settings`
   ([ADR 0021](docs/adr/0021-first-run.md)).
+- Taskbar jump list: right-click Drift on the taskbar for "New tab" and "New InPrivate window".
 
 ### Changed
 - If the WebView2 Runtime is missing, the start message offers to open the download page.

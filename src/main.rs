@@ -76,6 +76,10 @@ fn main() -> ExitCode {
         .and_then(|arg| navigation::resolve_argument(&arg, &SearchEngine::GOOGLE).ok())
         .map(|r| r.into_url());
 
+    // InPrivate windows share the executable's jump list; only the normal process sets it.
+    if !in_private {
+        platform::jump_list::install();
+    }
     let result = app::run(paths, started, open_url, crashed);
     // A failed start is reported and ends on purpose; only a crash leaves the marker.
     app::crash::clean_exit();
