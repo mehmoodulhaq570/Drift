@@ -112,7 +112,15 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   Merged to main as PR #6.
 - Decision (2026-12-19): accessibility (UI Automation, Narrator, high contrast) moved after 1.0; the
   owner doesn't need screen reader support yet. ARCHITECTURE.md 1.0 lists it as waived.
-- Next: release basics (string tables, jump list, 1.0.0 version + release notes, update ADR, signing step).
+- Release basics: jump list done (commit 8cad974). Signing step done (2026-12-19): `build-installer.ps1
+  -CertificateThumbprint` signs exe, MSI, bundle engine, bundle; checked with a throwaway self-signed cert
+  (removed). No real certificate yet. Detached engine shows NotSigned by design (ADR 0020).
+- String tables moved after 1.0 (decided 2026-12-19, ARCHITECTURE.md).
+- 0.9.0 beta (2026-12-19): version, CHANGELOG, README Install section. Setup built; install_test.py
+  install 12/12, run 8/8, uninstall 14/14. Pre-release on GitHub needs the owner's OK (merge, tag, upload
+  DriftSetup-0.9.0.exe + drift.pdb).
+- Next for 1.0: clean VM installs (Win10 22H2 + Win11, with/without WebView2), 8 h soak with 50 tabs,
+  benchmarks vs Chrome/Edge (§16 targets), code-signing certificate, update strategy ADR.
 
 Not now (bookmarks): drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.

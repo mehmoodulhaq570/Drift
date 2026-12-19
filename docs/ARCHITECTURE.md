@@ -968,7 +968,8 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 - Crash handling: panic hook, minidumps, crash marker, restore prompt; optional opt-in crash reporting.
 - Accessibility: moved after 1.0 (decided 2026-12-19). UI Automation for the chrome, a Narrator
   pass and a high-contrast theme are not in 1.0.
-- Localization scaffolding (English first, string tables).
+- Localization scaffolding: moved after 1.0 (decided 2026-12-19). Drift is English only until a
+  translation is wanted; string tables come with the first one.
 - Code signing, versioning, release notes, update strategy ADR.
 - Published benchmarks vs. Chrome and Edge.
 
@@ -983,7 +984,7 @@ Each MVP is a usable, demoable build. An MVP is **done** only when every accepta
 
 ### Post-1.0 candidates (not committed)
 
-Accessibility (UI Automation for the chrome, Narrator pass, high contrast) · vertical tabs · tab groups · split view · reading mode · sync · extensions (WebView2 browser extensions API) · profiles · ARM64 build · auto-update.
+Accessibility (UI Automation for the chrome, Narrator pass, high contrast) · localization (string tables) · vertical tabs · tab groups · split view · reading mode · sync · extensions (WebView2 browser extensions API) · profiles · ARM64 build · auto-update.
 
 ### Timeline summary
 

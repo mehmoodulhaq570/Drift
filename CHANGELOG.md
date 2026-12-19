@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-19 — Beta
+
+First release with an installer: download `DriftSetup-0.9.0.exe` and run it. This is a beta (pre-release):
+the setup is not code-signed yet, so Windows SmartScreen shows "Windows protected your PC" — choose
+More info, then Run anyway. Tested on one Windows 11 PC that already had WebView2. Not tested yet:
+installing on a fresh Windows 10 or 11 machine, installing WebView2 on a machine without it, an 8-hour
+test with 50 tabs, and two monitors with different scaling. These checks come before 1.0.
+
 ### Added
 - Crash handling. If Drift didn't close properly, the next start says so under the address bar. With the
   startup setting "New tab", it offers to restore the tabs you had open. Crashes are logged with a
@@ -276,6 +284,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CI on Windows: format, clippy, tests, release build.
 
 [Unreleased]: #unreleased
+[0.9.0]: #090--2026-12-19--beta
 [0.5.0]: #050--2026-12-18--services
 [0.4.0]: #040--2026-12-12--adaptive-memory--performance
 [0.3.0]: #030--2026-11-04--tab-management

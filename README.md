@@ -6,10 +6,10 @@ Drift uses Microsoft WebView2 (Chromium) to render web pages and builds everythi
 navigation, tabs, storage, privacy controls and — its main focus — **adaptive memory management** that keeps
 the tab you're using fast while putting the tabs you're not using to sleep.
 
-> **Status: early development (v0.5.0).** Drift has its designed interface, puts background tabs to sleep,
-> restores your tabs after a restart or a crash, and has history, bookmarks, downloads, site permissions,
-> privacy controls, InPrivate windows and a settings page. Next: the 1.0 release (installer, crash handling,
-> accessibility) — see [Roadmap](#roadmap).
+> **Status: beta (v0.9.0).** Drift has its designed interface, puts background tabs to sleep, restores your
+> tabs after a restart or a crash, and has history, bookmarks, downloads, site permissions, privacy controls,
+> InPrivate windows, a settings page, crash handling and an installer. Next: release checks for 1.0 (clean
+> installs, a long soak test, code signing) — see [Roadmap](#roadmap).
 
 ## Why Drift
 
@@ -30,6 +30,13 @@ the tab you're using fast while putting the tabs you're not using to sleep.
 - To build: [Rust](https://rustup.rs) stable with the `x86_64-pc-windows-msvc` toolchain and the
   Visual Studio C++ build tools
 
+## Install
+
+Download `DriftSetup-<version>.exe` from [Releases](https://github.com/mehmoodulhaq570/Drift/releases) and
+run it. It installs Drift for your Windows account (no admin prompt) and installs the WebView2 Runtime if
+it is missing. The beta is not code-signed: if SmartScreen says "Windows protected your PC", choose
+More info, then Run anyway. Uninstall from Settings > Apps; your profile in `%LOCALAPPDATA%\Drift` is kept.
+
 ## Build and run
 
 ```sh
@@ -39,7 +46,7 @@ cargo run -- "rust ownership"  # or a search
 cargo build --release          # optimized build: target/release/drift.exe
 ```
 
-## Using Drift (v0.5)
+## Using Drift (v0.9)
 
 | Action | Shortcut |
 |---|---|
@@ -160,8 +167,9 @@ and pauses the automatic policy, so benchmarks control the tab states themselves
 | 0.2 | Native UI: custom title bar, tab pills, toolbar, address bar, multiple tabs | Done |
 | 0.3 | Tab management: sleeping, discarding, session restore, pinned tabs | Done |
 | 0.4 | Memory performance: tuned policies, `drift://performance`, Chrome/Edge comparison | Done |
-| **0.5** | **Services: history, bookmarks, downloads, permissions, privacy, settings page, InPrivate** | **Done** |
-| 1.0 | Release: installer, default browser, crash handling, accessibility | Next |
+| 0.5 | Services: history, bookmarks, downloads, permissions, privacy, settings page, InPrivate | Done |
+| **0.9** | **Beta: installer, default browser, crash handling, first run, jump list** | **Done** |
+| 1.0 | Release checks: clean installs, soak test, code signing, published benchmarks | Next |
 
 Details and acceptance criteria: [ARCHITECTURE.md §18](docs/ARCHITECTURE.md#18-mvp-roadmap).
 Release notes: [CHANGELOG.md](CHANGELOG.md).
