@@ -23,6 +23,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 - If the WebView2 Runtime is missing, the start message offers to open the download page.
+- Drift is now licensed under the Apache License 2.0. Setup installs `LICENSE.txt`, `NOTICE.txt` and
+  `THIRD-PARTY-NOTICES.html` (licenses of the Rust crates Drift uses) next to `drift.exe`.
 
 ### Fixed
 - Messages about a failed start (for example a missing WebView2 Runtime) closed by themselves before

@@ -168,4 +168,5 @@ Release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Not yet licensed — all rights reserved.
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
+The setup includes the licenses of the Rust crates Drift uses (`THIRD-PARTY-NOTICES.html`).

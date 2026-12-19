@@ -7,7 +7,7 @@
     Drift-<version>.msi       the MSI inside the bundle
     drift.pdb                 symbols for reading crash dumps from this build; keep it per release
 
-  Needs the .NET SDK. WiX is pinned in dotnet-tools.json; this restores it and its extensions.
+  Needs the .NET SDK and cargo-about (cargo install cargo-about --locked). WiX is pinned in dotnet-tools.json; this restores it and its extensions.
   Microsoft's WebView2 bootstrapper is downloaded once to target\installer\cache and its
   signature checked.
 .PARAMETER Version
@@ -67,6 +67,15 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $msi = Join-Path $out "Drift-$Version.msi"
 $setup = Join-Path $out "DriftSetup-$Version.exe"
 $icon = Join-Path $root 'assets\icons\drift.ico'
+
+# Licenses of every crate in drift.exe, from Cargo.lock (installer/about.toml lists accepted ones).
+if (-not (Get-Command cargo-about -ErrorAction SilentlyContinue)) {
+    throw 'cargo-about is missing: cargo install cargo-about --locked'
+}
+$notices = Join-Path $out 'THIRD-PARTY-NOTICES.html'
+Invoke-Checked 'cargo about generate' {
+    cargo about generate -c installer\about.toml installer\about.hbs -o $notices
+}
 # Passed as DLL paths: the 5.0.2 Bal package names its DLL WixToolset.BootstrapperApplications.wixext.dll,
 # so WiX doesn't find it by package name.
 $extArgs = foreach ($ext in $extensions) {
@@ -78,7 +87,9 @@ $extArgs = foreach ($ext in $extensions) {
 
 Invoke-Checked 'wix build (MSI)' {
     dotnet wix build installer\drift.wxs -arch x64 -o $msi `
-        -d "Version=$Version" -d "ExeFile=$exe" -d "IconFile=$icon"
+        -d "Version=$Version" -d "ExeFile=$exe" -d "IconFile=$icon" `
+        -d "LicenseText=$(Join-Path $root 'LICENSE')" -d "NoticeText=$(Join-Path $root 'NOTICE')" `
+        -d "ThirdPartyNotices=$notices"
 }
 Invoke-Checked 'wix build (bundle)' {
     dotnet wix build installer\bundle.wxs -arch x64 -o $setup @extArgs `

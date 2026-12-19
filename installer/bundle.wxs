@@ -14,7 +14,7 @@
           UpgradeCode="9E3A2D86-4E4F-44AA-AD27-DE1AA50D8329"
           IconSourceFile="$(IconFile)" DisableModify="yes">
     <BootstrapperApplication>
-      <!-- license.rtf only restates README's "not yet licensed"; replace it once Drift has a license. -->
+      <!-- license.rtf is a short summary; the full texts are installed next to drift.exe. -->
       <bal:WixStandardBootstrapperApplication Theme="rtfLicense" LicenseFile="$(LicenseFile)"
           SuppressOptionsUI="yes"
           LaunchTarget="[LocalAppDataFolder]Programs\Drift\drift.exe" />

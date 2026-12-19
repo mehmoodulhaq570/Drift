@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Drift third-party notices</title>
+<style>
+  body { font-family: "Segoe UI", sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+  pre { white-space: pre-wrap; background: #f4f4f8; padding: 1rem; }
+  li { margin: .2rem 0; }
+</style>
+</head>
+<body>
+<h1>Third-party notices</h1>
+<p>Drift is licensed under the Apache License, Version 2.0. It includes the Rust crates below,
+each under its own license. Generated from Cargo.lock by cargo-about.</p>
+<p>The Microsoft Edge WebView2 Runtime is not part of Drift. It is covered by Microsoft's own
+license terms.</p>
+
+<h2>Licenses used</h2>
+<ul>
+{{#each overview}}
+  <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<p>Used by:</p>
+<ul>
+{{#each used_by}}
+  <li>{{crate.name}} {{crate.version}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

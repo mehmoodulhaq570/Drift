@@ -98,9 +98,10 @@ Plan approved 2026-12-13: permissions ✅ · download extras ✅ · privacy ✅.
   path); the standard BA needs a license file or URL.
 - Next: step 3 first run.
 
-## Open questions (1.0)
-- Drift has no license (README: all rights reserved). `installer/license.rtf` only says that; pick a
-  license before publishing the setup.
+- License (2026-12-19): Apache-2.0 only (`LICENSE`, `NOTICE`, `Cargo.toml`). Setup installs LICENSE.txt,
+  NOTICE.txt, THIRD-PARTY-NOTICES.html (cargo-about, `installer/about.toml` accepts Apache-2.0, MIT,
+  Unicode-3.0, Zlib; build fails on any other). `cargo-about` needs `--features cli` to install.
+  install_test.py install 12/12, run 8/8, uninstall 14/14. Setup's license page text not looked at.
 
 Not now (bookmarks): import from Chrome/Edge (first-run, 1.0), drag-and-drop on the bar, undo after delete,
 sync, keyboard focus on bar items, icons in bar folder menus.

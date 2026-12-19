@@ -1,0 +1,12 @@
+# cargo-about config for THIRD-PARTY-NOTICES.html (scripts/build-installer.ps1).
+# Generation fails if a crate uses a license not listed here; check it before adding it.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# Only crates that end up in drift.exe.
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
