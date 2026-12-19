@@ -18,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   WebView2 Runtime if it is missing. Drift is listed under Settings > Apps > Default apps, where you can
   make it your default browser. Uninstalling keeps your profile (history, bookmarks, session) in
   `%LOCALAPPDATA%\Drift` ([ADR 0020](docs/adr/0020-installer.md)).
+- `scripts/build-installer.ps1 -CertificateThumbprint <sha1>` signs the program and the installer with a
+  code-signing certificate. Without it the build is unsigned and SmartScreen warns on install.
 - Links opened from other programs, and `.html` files opened from Explorer, open in a new tab in the
   running Drift instead of starting a second copy.
 - Welcome page on the first start (`drift://welcome`): pick the theme and search engine, import

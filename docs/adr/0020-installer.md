@@ -62,7 +62,12 @@ MSIX was rejected:
 ## Consequences
 
 - Without a code-signing certificate, SmartScreen warns on the downloaded `DriftSetup.exe`
-  ("Windows protected your PC" → More info → Run anyway). Signing is a later release step.
+  ("Windows protected your PC" → More info → Run anyway).
+- Signing is ready but optional: `build-installer.ps1 -CertificateThumbprint <sha1>` signs `drift.exe`,
+  the MSI, the bundle's engine and the bundle (signtool, SHA-256, RFC 3161 timestamp). The engine is
+  signed separately (`wix burn detach` → sign → `reattach`) because Burn copies its engine out when it
+  runs elevated. Checked with a throwaway self-signed certificate (2026-12-19). A detached engine reads
+  as unsigned: detach clears the PE security-directory entry, the signature bytes stay.
 - Updates are manual: download and run the newer setup (ARCHITECTURE.md §17: post-1.0 decision).
 - A per-user install exists for one Windows account only; each user installs their own copy.
 - The installer has no options (folder, shortcuts). Fewer choices, fewer things to test.
